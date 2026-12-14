@@ -1162,11 +1162,13 @@ def test_mref(tmp_path):
     assert not errors
     assert "\\p Before\n" in res and "\\p After" in res
     assert "\\v 13 Nevertheless, the men rowed hard to get back to dry land" in res
-    assert "\\f" not in res and "vid" not in res          # no notes, no getrefs \\vid
+    assert "\\f" not in res                               # no notes
+    assert res.count("\\vid") == 1 and "\\vid|JON 1:13\\*" in res     # not where the text says the verse
     assert "\\toc1" not in res and "\\h " not in res     # nor the book's headers
 
 @pytest.mark.parametrize("conf, ref, has, hasnt", [
-    ('verses="false" chapters="false"', "JON 1:17-2:2", [r"\s1 Jonahʼs Prayer", "From inside the fish"], [r"\v", r"\c"]),
+    ('verses="false" chapters="false"', "JON 1:17-2:2", [r"\s1 Jonahʼs Prayer", "From inside the fish", r"\vid|JON 1:17\*"],
+        [r"\v 1", r"\v 2", r"\v 17", r"\c"]),
     ('', "JON 1:13", [r"\v 13"], [r"\f"]),
     ('notes="f"', "JON 1:13", [r"\f + \fr 1:13"], []),
     ('notes="x"', "JON 1:13", [], [r"\f"]),
@@ -1214,6 +1216,30 @@ def test_mref_projects(tmp_path):
     assert not errors
     assert [v.get("number") for v in root.iter("verse")] == ["1", "1", "2"]
     assert "It cost" in res and "Get up!" in res
+
+@pytest.mark.parametrize("refs, conf, vids", [
+    # each \\mref starts with a \\vid, and a verse given again has an occ
+    (["JON 1:1", "en+DOL:JON 1:1"], "", ['\\vid|JON 1:1\\*', '\\vid|ref="en+DOL:JON 1:1" occ="2"\\*']),
+    # an overlapping passage is the next occurrence of all its verses
+    (["JON 1:1", "en+DOL:JON 1:1", "JON 1:1-2", "JON 1:3"], "",
+        ['\\vid|JON 1:1\\*', '\\vid|ref="en+DOL:JON 1:1" occ="2"\\*', '\\vid|ref="JON 1:1" occ="3"\\*', '\\vid|JON 1:3\\*']),
+    # a passage starting at a chapter
+    (["JON 2", "JON 2:1"], "", ['\\vid|JON 2:1\\*', '\\vid|ref="JON 2:1" occ="2"\\*']),
+    (["JON 1:3", "JON 1:3"], 'chapters="false"', ['\\vid|JON 1:3\\*', '\\vid|ref="JON 1:3" occ="2"\\*']),
+    # an \\mref starts a new context even when its verses follow on
+    (["JON 1:1", "JON 1:2"], "", ['\\vid|JON 1:1\\*', '\\vid|JON 1:2\\*']),
+    # but within one \\mref, a \\vid is only where the ref doesn't follow on
+    (["JON 1:1-2; 1:3"], "", ['\\vid|JON 1:1\\*']),
+    (["JON 1:1; 1:3"], "", ['\\vid|JON 1:1\\*', '\\vid|JON 1:3\\*']),
+])
+def test_mref_occ(tmp_path, refs, conf, vids):
+    """ Each \\mref starts with a \\vid. A verse \\mref gives again is marked
+        as another occurrence of it (occ) """
+    src = f'\\id FRT\n\\mrefconfig|name="c" {conf}\\*\n' \
+          + "".join(f'\\p\n\\mref|ref="{r}" config="c"\\*\n' for r in refs)
+    res, root, errors = _mref(tmp_path, src)
+    assert re.findall(r"\\vid\|[^\n]*", res) == vids, res
+    assert [e.get("occ") for e in root.iter() if e.get("occ")] == [v.split('occ="')[1][0] for v in vids if "occ" in v]
 
 @pytest.mark.parametrize("src, err", [
     (r'\mref|ref=""\*', r'\mref has no ref'),

@@ -129,6 +129,7 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
         escapes = ""
     emit = kw.get('emitter', Emitter)(outf, escapes, notilde=kw.get('notilde', False))
     paraelements = ("chapter", "para", "row", "sidebar")
+    cocc = None         # the occurrence (occ) of the current verses, None for the first
     innote = None
     inchar = 0
     for (ev, el) in iterels(root, ("start", "end")):
@@ -181,9 +182,11 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
                     emit("\n")
                 if 'vid' in el.attrib:
                     r = Ref(el.get("vid", ""))
-                    if version < [3, 2] and (cref is None or forcevid or not _isnextref(cref, r, el)):
-                        emit(f"\\vid|{r}\\*\n")
+                    occ = el.get("occ", None)       # a verse given again, e.g. in a flattened module
+                    if version < [3, 2] and (cref is None or forcevid or not _isnextref(cref, r, el) or occ != cocc):
+                        emit(f'\\vid|ref="{r}" occ="{occ}"\\*\n' if occ is not None else f"\\vid|{r}\\*\n")
                     cref = r.last
+                    cocc = occ
                 if (el.text is None or not el.text.strip(WS)) and (len(el) and el[0].tag in paraelements):
                     emit.tag(el, sep="\n")
                 else:
@@ -217,6 +220,14 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
             elif el.tag == "optbreak":
                 emit("//")
             elif el.tag == "ms":
+                if s == "vid":      # an explicit \\vid sets the context, on a line of its own
+                    if emit.last not in (None, "\n"):
+                        emit("\n")
+                    try:
+                        cref = Ref(el.get("ref", ""))
+                    except (SyntaxError, ValueError):
+                        cref = None
+                    cocc = el.get("occ", None)
                 emit.tag(el, sep="")
                 isbare = mcats.get(s, "") != "milestone" and len(el.attrib) == 2 and el.get("x-bare", "false") == "true"
                 append_attribs(el, emit, attribmap=attribmap, excludes=excludes + ["x-bare"])

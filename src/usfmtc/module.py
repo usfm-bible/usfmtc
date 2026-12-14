@@ -291,6 +291,7 @@ class Module:
         self.middles = {}           # start milestone -> middle milestone
         self.macros = {}            # name -> (params, rest param or None, body)
         self.refconfigs = {"default": dict(self._refsettings)}     # \mrefconfig name -> settings
+        self.verseoccs = {}         # (book, chapter, verse) -> the last occurrence \mref gave it
         self.topdefs = set()        # top level \\mdef-s elements, removed by the walk
         self.depth = 0
         self.path = path
@@ -691,7 +692,7 @@ class Module:
                 self.el.insert(self.i, c)
                 c.parent = self.el
                 self.i += 1
-        hasblocks = any(c.tag in cls._blocktags for b in containers for c in b)
+        hasblocks = any(cls._isblock(c) for b in containers for c in b)
         split = hasblocks and parent.tag not in cls._holdertags
         if split and (parent.tag not in cls._blocktags or parent.parent is None):
             raise ModuleError(f"No room for paragraphs in \\{parent.get('style', parent.tag)}")
@@ -712,9 +713,10 @@ class Module:
             for c in list(b):
                 b.remove(c)
                 tail, c.tail = c.tail, None
-                if c.tag in cls._blocktags:
+                if cls._isblock(c):
                     blocks.add(c)
-                    inline = Cursor(c, len(c))
+                    if c.tag != "ms":       # a \\vid holds nothing
+                        inline = Cursor(c, len(c))
                 else:
                     inline.add(c)
                 inline.text(tail)
@@ -973,7 +975,7 @@ class Module:
         lead.text = e.text
         root.append(lead)
         for c in list(e):
-            if len(root) > 1 or c.tag in self._blocktags:
+            if len(root) > 1 or self._isblock(c):
                 root.append(c)
             else:
                 lead.append(c)
@@ -1497,8 +1499,59 @@ class Module:
                               headers=True, chapters=conf["chapters"])
             if pvrs is not None:        # into the module's versification
                 self._reversify(sub, pr, pvrs)
+            vidp = self._setocc(sub, pr)
+            if not res and vidp is not None:    # each \\mref starts its own context
+                self._forcevid(sub.getroot(), vidp)
             res.append(self._filterrefs(sub, conf))
         return res
+
+    @classmethod
+    def _isblock(cls, e) -> bool:
+        """ Whether e goes between paragraphs: a block or a \\vid milestone """
+        return e.tag in cls._blocktags or (e.tag == "ms" and e.get("style") == "vid")
+
+    @staticmethod
+    def _forcevid(root, p):
+        """ Puts an explicit \\vid milestone before p, which starts an \\mref, in place
+            of p's vid and occ, so that it is always written """
+        attrs = {"style": "vid", "ref": p.attrib.pop("vid")}
+        if "occ" in p.attrib:
+            attrs["occ"] = p.attrib.pop("occ")
+        root.insert(list(root).index(p), p.__class__("ms", attrs, parent=root))
+
+    def _setocc(self, doc, r):
+        """ Marks the passage's \\vid with occ="n" when it has verses the module has
+            already given, so that each of its verses has an occurrence of its own.
+            The first occurrence has no occ. A passage starting at a chapter has no
+            \\vid from getrefs, so its first paragraph with a verse is given one. The
+            USFM writer decides whether a \\vid is needed. Returns the paragraph
+            with the vid, or None if the passage has no verses.
+            NB: verseoccs is for the whole module and keyed without the project or
+            language, so a polyglot giving the same verse in parallel texts would
+            number them as further occurrences (see the spec's Outstanding Issues). """
+        verses = []
+        book, chap = r.first.book, r.first.chapter
+        first = None            # the first paragraph with a verse, and its first verse
+        for e in doc.getroot().iter():
+            if e.tag == "chapter":
+                chap = int(e.get("number", chap))
+            elif e.tag == "verse":
+                verses.append((book, chap, e.get("number", "")))
+                if first is None:
+                    p = e
+                    while p.parent is not None and p.parent is not doc.getroot():
+                        p = p.parent
+                    first = (p, f"{book} {chap}:{e.get('number', '')}")
+        occ = 1 + max((self.verseoccs.get(v, 0) for v in verses), default=0)
+        for v in verses:
+            self.verseoccs[v] = occ
+        vidp = next((e for e in doc.getroot() if "vid" in e.attrib), None)
+        if vidp is None and first is not None and first[0].tag == "para":
+            vidp = first[0]
+            vidp.set("vid", first[1])
+        if vidp is not None and occ > 1:
+            vidp.set("occ", str(occ))
+        return vidp
 
     def _filterrefs(self, doc, conf):
         """ The root of a document from getrefs, without what conf leaves out """
@@ -1506,8 +1559,9 @@ class Module:
         for c in list(root):        # the book and its headers
             if c.tag == "book" or self._cat(doc, c) == "header":
                 root.remove(c)
-            elif "vid" in c.attrib:     # where getrefs started copying a paragraph
+            elif "vid" in c.attrib and not conf["verses"]:     # no verses to identify
                 del c.attrib["vid"]
+                c.attrib.pop("occ", None)
         if not conf["headings"]:    # headings at the start, before the scripture text
             for c in list(root):
                 cat = self._cat(doc, c)
@@ -1523,7 +1577,7 @@ class Module:
             if (el.tag == "chapter" and not conf["chapters"]) \
                     or (el.tag == "verse" and not conf["verses"]) \
                     or (el.tag == "note" and not keep(conf["notes"], el)) \
-                    or (el.tag == "ms" and not keep(conf["milestones"], el)):
+                    or (el.tag == "ms" and el.get("style") != "vid" and not keep(conf["milestones"], el)):
                 self._replace(el.parent, el, "")
         return root
 
