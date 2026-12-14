@@ -1448,7 +1448,7 @@ class Module:
     # \mrefconfig settings and their defaults. notes and milestones are sets of
     # markers to keep, or True for all of them
     _refsettings = {"intro": False, "headings": False, "chapters": True, "verses": True,
-                    "notes": set(), "milestones": set()}
+                    "notes": set(), "milestones": set(), "autosubverse": False}
 
     @staticmethod
     def _mkrset(v: str):
@@ -1497,6 +1497,8 @@ class Module:
             last = (project, r.first.book)
             sub = doc.getrefs(pr, addintro=conf["intro"] and first, titles=conf["intro"] and first,
                               headers=True, chapters=conf["chapters"])
+            if conf["autosubverse"]:
+                self._subverses(sub, pr, e)
             if pvrs is not None:        # into the module's versification
                 self._reversify(sub, pr, pvrs)
             vidp = self._setocc(sub, pr)
@@ -1504,6 +1506,75 @@ class Module:
                 self._forcevid(sub.getroot(), vidp)
             res.append(self._filterrefs(sub, conf))
         return res
+
+    def _versepara(self, doc, ref, letter, e, atend=False):
+        """ The top level paragraph of doc holding ref's verse, that verse, and
+            the paragraph that is the verse's nth (letter a is the first). The
+            first is the one holding the verse; each verse paragraph after it
+            that doesn't start with another verse starts the next, skipping
+            headings and empty ones (\\b). The verse is the first of its number
+            in doc, or the last if atend: the passage may have no \\c to tell
+            chapters apart. If the verse has too few paragraphs, warns, for
+            \\mref e, and gives None for the nth (the whole verse). """
+        kids = list(doc.getroot())
+        found = [(i, v) for i, k in enumerate(kids) if k.tag == "para"
+                    for v in k.iter("verse") if self._vnums(v)[0] <= ref.verse <= self._vnums(v)[1]]
+        if not found:
+            return None, None, None
+        start, verse = found[-1] if atend else found[0]
+        n = ord(letter) - ord("a")
+        paras = [kids[start]]
+        for k in kids[start+1:]:
+            if len(paras) > n or k.tag == "chapter" or (k.tag == "para" and self._startsverse(k)):
+                break
+            if self._cat(doc, k) == "versepara" and ((k.text or "").strip() or len(k)):
+                paras.append(k)
+        if len(paras) <= n:
+            warn = (f"Warning: {ref.book} {ref.chapter}:{ref.verse} has only {len(paras)} paragraph(s), "
+                    f"so {ref.verse}{letter} is the whole verse", self._lineof(e))
+            if warn not in self.errors:     # a single 7c looks for it twice
+                self.errors.append(warn)
+            return kids[start], verse, None
+        return kids[start], verse, paras[n]
+
+    @staticmethod
+    def _vnums(v):
+        """ The first and last verse of a verse element's number """
+        nums = [int(x) for x in re.findall(r"\d+", v.get("number", ""))[:2]] or [0]
+        return nums[0], nums[-1]
+
+    @staticmethod
+    def _startsverse(p) -> bool:
+        """ Whether paragraph p starts with a verse """
+        return not (p.text or "").strip() and len(p) and p[0].tag == "verse"
+
+    def _subverses(self, doc, r, e):
+        """ autosubverse: cuts the passage doc of ref r down to the paragraphs its
+            verse letters name: 7b is the second paragraph of verse 7. A range
+            ending at 7b ends after it, and one starting at 7c starts there, which
+            then begins with verse 7's number and vid. """
+        root = doc.getroot()
+        last, first = r.last, r.first
+        if getattr(last, "subverse", None) and last.verse is not None:
+            _, _, endp = self._versepara(doc, last, last.subverse, e, atend=True)
+            if endp is not None:
+                for k in list(root)[list(root).index(endp)+1:]:
+                    root.remove(k)
+        if getattr(first, "subverse", None) and first.verse is not None and first.subverse > "a":
+            vp, v, startp = self._versepara(doc, first, first.subverse, e)
+            if startp is None or startp is vp:
+                return
+            kids = list(root)
+            for k in kids[:kids.index(startp)]:     # with the headings before the verse
+                if k.tag not in ("book", "chapter") and self._cat(doc, k) not in ("header", "title", "introduction"):
+                    root.remove(k)
+            v.parent.remove(v)
+            v.tail, startp.text = startp.text, None
+            startp.insert(0, v)
+            v.parent = startp
+            for a in ("vid", "occ"):
+                if a in vp.attrib:
+                    startp.set(a, vp.get(a))
 
     @classmethod
     def _isblock(cls, e) -> bool:
@@ -1676,31 +1747,37 @@ class Module:
 
     @modulems("mfor-s", end="mfor-e")
     def ms_mfor_s(self, e):
-        """ \\mfor-s|var="name" list="list" [slice="slice"]\\*..\\mfor-e\\*: expands
-            the block once for each item in list, with var bound to the item in the
-            enclosing frame. A dict item is bound as a [key, value] list. """
+        """ \\mfor-s|var="name" list="list" [slice="slice"] [index="name"]\\*..\\mfor-e\\*:
+            expands the block once for each item in list, with var bound to the
+            item, and index (if given) to its 0 based position, in the enclosing
+            frame. A dict item is bound as a [key, value] list. """
         name = self._attr(e, "var").strip()
         if not name:
             raise ModuleError("\\mfor-s has no var")
+        iname = self._attr(e, "index").strip()
         items = self._items(self._attr(e, "list"))
         items = self._slice(items, self._attr(e, "slice").strip())
         items = [i.replace(self.pairsep, self.listsep, 1) for i in items]
         frame = self.frames[-1]
-        saved = frame.get(name, None)
+        names = [n for n in (name, iname) if n]
+        saved = {n: frame.get(n, None) for n in names}
         res = []
         try:
             for i, item in enumerate(items):
                 frame[name] = {"*": item}
+                if iname:
+                    frame[iname] = {"*": str(i)}
                 try:
                     res.append(self._runblock(e))
                 except Exception as err:
                     note(err, f"with ${name}={self._brief(item)!r} (item {i})")
                     raise
         finally:
-            if saved is None:
-                frame.pop(name, None)
-            else:
-                frame[name] = saved
+            for n, v in saved.items():
+                if v is None:
+                    frame.pop(n, None)
+                else:
+                    frame[n] = v
         return res
 
     def _slice(self, items: List[str], spec: str) -> List[str]:

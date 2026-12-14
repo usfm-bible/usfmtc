@@ -27,7 +27,7 @@
 \defattrib name
 
 \marker mfor-s
-\attributes var list slice?
+\attributes var list slice? index?
 \category milestone
 \closedby mfor-e
 \defattrib var
@@ -47,7 +47,7 @@
 \defattrib ref
 
 \marker mrefconfig
-\attributes name? intro? headings? chapters? verses? notes? milestones?
+\attributes name? intro? headings? chapters? verses? notes? milestones? autosubverse?
 \category milestone
 \defattrib name
 

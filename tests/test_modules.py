@@ -262,6 +262,16 @@ r"""\c 1
     if "x" in v:
         fail(f"Loop variable left as {v['x']}")
 
+def test_mfor_index():
+    """ index names the item's 0 based position, restored afterwards like var """
+    res, v = _vars("\\id GEN module test\n\\mlet|var=\"xs\" val=\"a\x1cb\x1cc\"\\*\n"
+r"""\c 1
+\p
+\v 1 \mfor-s|var="x" list="$xs" slice="1:" index="name"\*$name=$x, \mfor-e\*$name
+""")
+    if "\\v 1 0=b, 1=c, Fred" not in res or v["name"] != "Fred":
+        fail(f"Bad output {res}")
+
 def test_mfor_restore():
     """ The loop variable's previous binding is restored """
     res, v = _vars(r"""\id GEN module test
@@ -1198,6 +1208,42 @@ def test_mref_config(tmp_path, conf, ref, has, hasnt):
     for h in hasnt:
         if h in res:
             fail(f"{h!r} in {res}")
+
+@pytest.mark.parametrize("ref, has, hasnt, warn", [
+    # a range ending at 3b ends after the second paragraph of verse 3
+    ("JON 2:2-3b", [r"\v 2 saying:", r"\v 3 For You cast", "into the heart of the seas,"],
+        ["the current swirled"], False),
+    # a range starting at 3b starts with it, holding verse 3's number
+    ("JON 2:3b-4", [r"\q2 \v 3 into the heart of the seas,", r"\vid|JON 2:3b\*", r"\v 4"],
+        ["For You cast"], False),
+    ("JON 2:3c", [r"\q1 \v 3 and the current swirled about me;"],
+        ["into the heart", "all Your breakers", r"\v 4"], False),
+    ("JON 2:3a", [r"\v 3 For You cast"], ["into the heart"], False),
+    # \b and headings don't count
+    ("JON 2:4b-5", [r"\q2 \v 4 ‘I have been banished", r"\v 5"], ["At this"], False),
+    # across a chapter, 2b is in the last chapter
+    ("JON 1:17-2:2b", [r"\v 17 Now", r"\v 2 saying:", "In my distress"], ["and He answered me"], False),
+    # too few paragraphs gives the whole verse, with a warning
+    ("JON 2:3e", [r"\v 3 For You cast", "all Your breakers"], [], True),
+    ("JON 2:1b", [r"\v 1 From inside the fish"], [], True),
+])
+def test_mref_autosubverse(tmp_path, ref, has, hasnt, warn):
+    """ With autosubverse, a verse letter is the nth paragraph of the verse """
+    res, root, errors = _mref(tmp_path, f'\\id FRT\n\\mrefconfig|name="c" autosubverse="true"\\*\n\\p\n\\mref|ref="{ref}" config="c"\\*\n')
+    assert bool(errors) == warn and len(errors) <= 1
+    assert all(m.startswith("Warning:") for m, l in errors)
+    for h in has:
+        if h not in res:
+            fail(f"{h!r} not in {res}")
+    for h in hasnt:
+        if h in res:
+            fail(f"{h!r} in {res}")
+
+def test_mref_noautosubverse(tmp_path):
+    """ Without autosubverse, verse letters take the whole verse """
+    res, root, errors = _mref(tmp_path, '\\id FRT\n\\p\n\\mref|ref="JON 2:3b-4"\\*\n')
+    assert not errors
+    assert r"\v 3 For You cast" in res and "all Your breakers" in res
 
 def test_mref_default(tmp_path):
     """ \\mrefconfig with no name changes the default """
