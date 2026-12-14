@@ -1,7 +1,7 @@
 """ usfmmodule: flattens a Paratext module into plain USFM/USX """
 
-import argparse, sys, os
-from usfmtc.module import ModuleFatalError, flattenModuleFile
+import argparse, sys, os, traceback
+from usfmtc.module import flattenModuleFile, errormessage
 
 
 def main(argv=None):
@@ -22,6 +22,7 @@ def main(argv=None):
                         help="markers.ext files to include (repeatable)")
     parser.add_argument("-D", "--define", action="append", default=[],
                         help="Set a global variable name[:lang]=value (repeatable)")
+    parser.add_argument("--debug", action="store_true", help="Show the traceback of an error")
     args = parser.parse_args(argv)
 
     variables = {}
@@ -29,23 +30,28 @@ def main(argv=None):
         k, v = d.split("=", 1)
         name, _, lang = k.partition(":")
         variables.setdefault(name, {})[lang or "*"] = v
+    def report(msg, line):
+        fname = args.infile
+        if getattr(line, "file", None):     # in an included file
+            fname, line = os.path.join(os.path.dirname(args.infile), line.file), int(line)
+        print(f"{fname}:{line}: {msg}" if line is not None else f"{fname}: {msg}", file=sys.stderr)
+
     errors = []
     try:
         res = flattenModuleFile(args.infile, project=args.project, projects=args.root or [os.getcwd()],
                                 lang=args.lang, booknames=args.booknames, variables=variables,
                                 moderrors=errors, extfiles=args.extfiles,
                                 ldmldir=args.ldmldir, refreshldml=args.refresh_ldml)
-    except ValueError as err:
-        parser.error(str(err))
-    except ModuleFatalError as err:
-        print(f"{args.infile}: {err}", file=sys.stderr)
+    except Exception as err:
+        for msg, line in errors:
+            report(msg, line)
+        if args.debug:
+            traceback.print_exc()
+        report(f"{type(err).__name__}: {errormessage(err)}", getattr(err, "moduleline", None))
         return 2
     res.saveAs(args.outfile)
     for msg, line in errors:
-        fname = args.infile
-        if getattr(line, "file", None):     # in an included file
-            fname, line = os.path.join(os.path.dirname(args.infile), line.file), int(line)
-        print(f"{fname}:{line}: {msg}" if line is not None else f"{fname}: {msg}", file=sys.stderr)
+        report(msg, line)
     return 1 if errors else 0
 
 

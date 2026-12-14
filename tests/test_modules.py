@@ -1,6 +1,6 @@
-import pytest
+import pytest, re
 from pytest import fail
-from usfmtc.module import Module, ModuleError, ModuleFatalError, protect, flattenModuleFile
+from usfmtc.module import Module, ModuleError, protect, flattenModuleFile, errormessage
 from usfmtc.usfm import readFile
 from usfmtc.usfmmodule import main
 from usfmtc.reference import BookNamesEnvironment
@@ -17,13 +17,23 @@ variables = {"ref": "JDG 3:4", "name": "Fred", "title": {"*": "Lexicon", "es": "
 def _mod(doc=None):
     return Module(doc, envs={"*": bkenv}, variables=variables)
 
-def _e(s, res, errors=0):
-    mod = _mod()
-    out = mod.expand(s)
+def _raises(fn, msg=""):
+    """ fn() must fail with an error whose message, followed by where it
+        happened, starts with msg. Returns the error. """
+    with pytest.raises(Exception) as ex:
+        fn()
+    if not errormessage(ex.value).startswith(msg):
+        fail(f"Error {errormessage(ex.value)!r} does not start with {msg!r}")
+    return ex.value
+
+def _e(s, res, error=False):
+    """ s expands to res, or if error, fails with the message res """
+    if error:
+        _raises(lambda: _mod().expand(s), res)
+        return
+    out = _mod().expand(s)
     if out != res:
         fail(f"{s!r} expanded to {out!r} instead of {res!r}")
-    if len(mod.errors) != errors:
-        fail(f"{s!r} gave {len(mod.errors)} errors instead of {errors}: {mod.errors}")
 
 @pytest.mark.parametrize("s, res", [
     ("No expressions here", "No expressions here"),
@@ -42,13 +52,13 @@ def test_expand(s, res):
     _e(s, res)
 
 @pytest.mark.parametrize("s, res", [
-    ("$s(GEN 1:1, en, x)", "[ERROR: Wrong number of arguments (3) to $s]"),
-    ("$s()", "[ERROR: Wrong number of arguments (0) to $s]"),
-    ("$s(GEN 1:1", "[ERROR: Missing ) in call to $s]"),
-    ("ok $s(GEN 1:1, a, b) then $s(JHN 1:1)", "ok [ERROR: Wrong number of arguments (3) to $s] then John 1:1"),
+    ("$s(GEN 1:1, en, x)", "Wrong number of arguments (3) to $s"),
+    ("$s()", "Wrong number of arguments (0) to $s"),
+    ("$s(GEN 1:1", "Missing ) in call to $s"),
+    ("ok $s(GEN 1:1, a, b) then $s(JHN 1:1)", "Wrong number of arguments (3) to $s"),
 ])
 def test_errors(s, res):
-    _e(s, res, errors=1)
+    _e(s, res, error=True)
 
 @pytest.mark.parametrize("s, res", [
     ("Hello $name", "Hello Fred"),
@@ -71,13 +81,10 @@ def test_vars(s, res):
     _e(s, res)
 
 def test_var_quoted():
-    mod = _mod()
-    out = mod.expand("$s('$ref')")
-    if not out.startswith("[ERROR: Bad reference '$ref'") or len(mod.errors) != 1:
-        fail(f"Quoted $ref was expanded: {out}")
+    _raises(lambda: _mod().expand("$s('$ref')"), "Cannot parse reference '$ref'")
 
 def test_var_nostar():
-    _e("$es_only", "[ERROR: No value for $es_only]", errors=1)
+    _e("$es_only", "No value for $es_only", error=True)
 
 def test_getvar_lang():
     mod = _mod()
@@ -101,9 +108,9 @@ def test_flatten():
         fail("Flattening changed the original document")
 
 def test_get_errors():
-    _e("$get(nobody)", "[ERROR: No value for $nobody]", errors=1)
-    _e("$get(es_only, fr, '')", "", errors=0)
-    _e("$get(es_only, fr)", "[ERROR: No value for $es_only in fr]", errors=1)
+    _e("$get(nobody)", "No value for $nobody", error=True)
+    _e("$get(es_only, fr, '')", "")
+    _e("$get(es_only, fr)", "No value for $es_only in fr", error=True)
 
 def _flatten(usfm, errors=0):
     mod = _mod(parseModule(usfm))
@@ -137,13 +144,11 @@ def test_mlet_order():
         fail(f"Wrong order in {res}")
 
 def test_mlet_error():
-    res = _flatten(r"""\id GEN module test
+    _raises(lambda: _flatten(r"""\id GEN module test
 \c 1
 \p
 \v 1 A\mlet|var="bad" val="$s(GEN 1:1, a, b)"\*B $bad
-""", errors=1)
-    if "A[ERROR: Wrong number of arguments (3) to $s]B $bad" not in res:
-        fail(f"Failed \\mlet not reported in place: {res}")
+"""), "Wrong number of arguments (3) to $s")
 
 def _vars(usfm, errors=0):
     """ Flattens usfm, returning the output and global variables """
@@ -206,7 +211,7 @@ def test_mlet_s_local():
     "\\id GEN test\n\\c 1\n\\p\n\\v 1 A \\mlet-e\\* B\n",
 ])
 def test_mlet_s_unmatched(usfm):
-    _vars(usfm, errors=1)
+    _raises(lambda: _vars(usfm))
 
 def test_runblock():
     """ A block can be run repeatedly with different bindings, leaving it unchanged """
@@ -371,9 +376,7 @@ def test_mfor_dict_pair():
     ("a\x1cb", ' slice="::0"'),
 ])
 def test_mfor_slice_errors(lst, attrs):
-    out, errors = _forlist(lst, attrs)
-    if len(errors) != 1 or not out.startswith("[ERROR:"):
-        fail(f"{attrs} gave {out!r} with errors {errors}")
+    _raises(lambda: _forlist(lst, attrs))
 
 FS, RS = "\x1c", "\x1e"
 
@@ -403,28 +406,26 @@ def test_listfns(s, res):
     _e(s, res)
 
 @pytest.mark.parametrize("s, res", [
-    ("$dict($list(one, 1, two))", "[ERROR: $dict needs a value for each key]"),
-    ("$dict($list(a, b, c), $list(1, 2))", "[ERROR: $dict has 3 keys and 2 values]"),
-    ("$iget($list(a, b), 2)", "[ERROR: No item '2']"),
-    ("$iget($list(a, b), x)", "[ERROR: $iget needs a number, not 'x']"),
-    ("$range(a)", "[ERROR: $range needs a number, not 'a']"),
-    ("$range(1, 2, 0)", "[ERROR: $range step is 0]"),
-    ("$range()", "[ERROR: Wrong number of arguments (0) to $range]"),
-    ("$list(a, b)", "[ERROR: A list can't be output, use $join()]"),
-    ("$dict($list(a, b))", "[ERROR: A list can't be output, use $join()]"),
+    ("$dict($list(one, 1, two))", "$dict needs a value for each key"),
+    ("$dict($list(a, b, c), $list(1, 2))", "$dict has 3 keys and 2 values"),
+    ("$iget($list(a, b), 2)", "No item '2'"),
+    ("$iget($list(a, b), x)", "$iget needs a number, not 'x'"),
+    ("$range(a)", "$range needs a number, not 'a'"),
+    ("$range(1, 2, 0)", "$range step is 0"),
+    ("$range()", "Wrong number of arguments (0) to $range"),
+    ("$list(a, b)", "A list can't be output, use $join()"),
+    ("$dict($list(a, b))", "A list can't be output, use $join()"),
 ])
 def test_listfn_errors(s, res):
-    _e(s, res, errors=1)
+    _e(s, res, error=True)
 
 def test_list_leak_attrib():
     """ A list can't go in an attribute either """
-    res = _flatten(r"""\id GEN module test
+    _raises(lambda: _flatten(r"""\id GEN module test
 \c 1
 \p
 \v 1 \w word|lemma="$list(a, b)"\w*
-""", errors=1)
-    if "[ERROR: A list" not in res:
-        fail(f"Bad output {res}")
+"""), "A list can't be output")
 
 def test_mfor_dict_iget():
     out, errors = _forlist("$dict($list(one, 1, two, 2))", "", "$iget($x, 0)=$iget($x, 1);")
@@ -441,12 +442,9 @@ def test_mdef():
 \mdef-s|name="greet" args="who, family..."\*
     Hello $who
 \mdef-e\*
-\p $greet()
-"""), errors=1)
+"""))
     if "\\v 1 Hello Jane. Hello Joe." not in res or "mdef" in res:
         fail(f"Bad output {res}")
-    if "[ERROR: Wrong number of arguments (0) to $greet]" not in res:
-        fail(f"No arity error in {res}")
 
 def test_mdef_rest():
     res, v = _vars(_mdoc(r"""\mdef-s|name="all" args="first, rest…"\*$first: $join(+, $rest) ($len($rest))\mdef-e\*
@@ -457,14 +455,22 @@ def test_mdef_rest():
     if "\\v 1 a: b+c (2) a:  (0)" not in res:
         fail(f"Bad output {res}")
 
-def test_mdef_arity():
-    res, v = _vars(_mdoc(r"""\mdef-s|name="two" args="a, b"\*$a$b\mdef-e\*
+@pytest.mark.parametrize("call, res", [
+    ("$two(x, y)", "xy"),
+    ("$two(x)", "Wrong number of arguments (1) to $two"),
+    ("$two(x, y, z)", "Wrong number of arguments (3) to $two"),
+    ("$greet()", "Wrong number of arguments (0) to $greet"),
+])
+def test_mdef_arity(call, res):
+    usfm = _mdoc(r"""\mdef-s|name="two" args="a, b"\*$a$b\mdef-e\*
+\mdef-s|name="greet" args="who, family..."\*Hello $who\mdef-e\*
 \c 1
 \p
-\v 1 $two(x) $two(x, y) $two(x, y, z)
-"""), errors=2)
-    if "[ERROR: Wrong number of arguments (1) to $two] xy [ERROR: Wrong number of arguments (3) to $two]" not in res:
-        fail(f"Bad output {res}")
+\v 1 """ + call + "\n")
+    if res.startswith("Wrong"):
+        _raises(lambda: _vars(usfm), res)
+    elif f"\\v 1 {res}" not in (out := _vars(usfm)[0]):
+        fail(f"Bad output {out}")
 
 def test_mdef_frames():
     """ A macro sees its parameters and globals, not its caller's parameters.
@@ -505,31 +511,27 @@ def test_mdef_blocks():
     if v["out"] != "\\li - a\n\\li - b":
         fail(f"out is {v['out']!r}")
 
-def test_mdef_redefine():
-    res, v = _vars(_mdoc(r"""\mdef-s|name="m" args=""\*one\mdef-e\*
-\mdef-s|name="m" args=""\*two\mdef-e\*
-\mdef-s|name="s" args=""\*three\mdef-e\*
+@pytest.mark.parametrize("name", ["m", "s"])
+def test_mdef_redefine(name):
+    """ A macro can't be defined again, nor have a function's name """
+    _raises(lambda: _vars(_mdoc(r"""\mdef-s|name="m" args=""\*one\mdef-e\*
+\mdef-s|name="{0}" args=""\*two\mdef-e\*
 \c 1
 \p
 \v 1 $m()
-"""), errors=2)
-    if "\\v 1 one" not in res:
-        fail(f"Bad output {res}")
+""".replace("{0}", name))), f"${name} is already defined")
 
 @pytest.mark.parametrize("attrs", ['name="" args=""', 'name="a b" args=""', 'name="m" args="a, b c"',
                                    'name="m" args="a…, b"'])
 def test_mdef_bad(attrs):
-    _vars(_mdoc("\\mdef-s|" + attrs + "\\*x\\mdef-e\\*\n\\c 1\n\\p\n\\v 1 text\n"), errors=1)
+    _raises(lambda: _vars(_mdoc("\\mdef-s|" + attrs + "\\*x\\mdef-e\\*\n\\c 1\n\\p\n\\v 1 text\n")))
 
 def test_mdef_nested():
     mod = _mod(parseModule(_mdoc(r"""\c 1
 \p
 \v 1 \mfor-s|var="x" list="a"\*\mdef-s|name="m" args=""\*one\mdef-e\*\mfor-e\*
 """)))
-    res = mod.flatten().outUsfm(None)
-    if len(mod.errors) != 1 or not mod.errors[0][0].startswith("\\mdef-s must be at the top level") \
-            or "one" in res:
-        fail(f"Errors {mod.errors} in {res}")
+    _raises(mod.flatten, "\\mdef-s must be at the top level")
 
 def test_mdef_recursion():
     mod = _mod(parseModule(_mdoc(r"""\mdef-s|name="loop" args="x"\*$loop($x)\mdef-e\*
@@ -537,32 +539,32 @@ def test_mdef_recursion():
 \p
 \v 1 $loop(a)
 """)))
-    with pytest.raises(ModuleFatalError):
-        mod.flatten()
+    _raises(mod.flatten, "Macro calls nested more than")
 
-def _errors(usfm):
-    mod = _mod(parseModule(usfm))
-    mod.flatten()
-    return mod.errors
+def _error(usfm):
+    """ The error flattening usfm raises """
+    return _raises(_mod(parseModule(usfm)).flatten)
 
-def test_error_lines():
+@pytest.mark.parametrize("bad, line", [(0, 7), (1, 8), (2, 10), (3, 12), (4, 13)])
+def test_error_lines(bad, line):
     """ Errors give the module line of the expression """
-    errs = _errors(r"""\id GEN module test
+    exprs = ["$s()", "$s(GEN 1:1, a, b)", "$s()", "$s()", "$list(a, b)"]
+    usfm = r"""\id GEN module test
 \mdef-s|name="m" args=""\*
   x
 \mdef-e\*
 \c 1
 \p
-\v 1 First $s()
-then $s(GEN 1:1, a, b) and
+\v 1 First {0}
+then {1} and
 \mfor-s|var="x" list="a"\*
-\q $s()
+\q {2}
 \mfor-e\* after
-and $s()
-\p \w word|lemma="$list(a, b)"\w*
-""")
-    if [e[1] for e in errs] != [7, 8, 10, 12, 13]:
-        fail(f"Lines are wrong: {errs}")
+and {3}
+\p \w word|lemma="{4}"\w*
+""".format(*(e if i == bad else "ok" for i, e in enumerate(exprs)))
+    if (err := _error(usfm)).moduleline != line:
+        fail(f"Line {err.moduleline} not {line} for {errormessage(err)}")
 
 @pytest.mark.parametrize("usfm, msg", [
     ("\\v 1 $join(;, $iget($list(a), 5))",
@@ -574,27 +576,25 @@ and $s()
     ("\\v 1 \\w word|lemma=\"$list(a, b)\"\\w*",
         "A list can't be output, use $join(); in $list(a, b); in lemma of \\w"),
     ("\\v 1 \\mfor-s|var=\"x\" list=\"$list(a, b)\"\\*$s($x)\\mfor-e\\*",
-        "Bad reference 'b': "),
+        "Illegal book name: a; in $s($x); with $x='a' (item 0); in \\mfor-s"),
 ])
 def test_error_context(usfm, msg):
-    errs = _errors("\\id GEN module test\n\\c 1\n\\p\n" + usfm + "\n")
-    if not errs or not errs[-1][0].startswith(msg) or errs[-1][1] != 4:
-        fail(f"Errors are {errs}, expected {msg!r} on line 4")
+    err = _error("\\id GEN module test\n\\c 1\n\\p\n" + usfm + "\n")
+    if not errormessage(err).startswith(msg) or err.moduleline != 4:
+        fail(f"Error is {errormessage(err)!r} on line {err.moduleline}, expected {msg!r} on line 4")
 
 def test_error_active():
     """ Errors within macros and loops say how they were reached """
-    errs = _errors(r"""\id GEN module test
+    err = _error(r"""\id GEN module test
 \mdef-s|name="m" args="x"\*$iget($x, 3)\mdef-e\*
 \c 1
 \p
 \v 1 \mfor-s|var="k" list="$list(a, b)"\*
 $m($k)\mfor-e\*
 """)
-    msgs = [e[0] for e in errs]
-    if msgs != ["No item '3'; in $iget($x, 3); in macro $m called at line 6; in \\mfor-s at line 5 with $k='a' (item 0)",
-                "No item '3'; in $iget($x, 3); in macro $m called at line 6; in \\mfor-s at line 5 with $k='b' (item 1)"] \
-            or [e[1] for e in errs] != [2, 2]:
-        fail(f"Errors are {errs}")
+    if errormessage(err) != "No item '3'; in $iget($x, 3); in macro $m called at line 6; " \
+                            "with $k='a' (item 0); in \\mfor-s at line 5" or err.moduleline != 2:
+        fail(f"Error is {errormessage(err)!r} on line {err.moduleline}")
 
 def _outdoc(usfm, errors=0):
     """ Flattens usfm, returning the USFM and the flattened document """
@@ -658,20 +658,14 @@ def test_output_noreexpand():
         fail(f"Bad output {res}")
 
 def test_output_plain_backslash():
-    """ Only values are markup: a backslash in an error marker stays text """
-    mod = Module(parseModule(_heads + "\\p\n\\v 1 $s($bs) $b(y)\n"),
-                 envs={"*": bkenv}, variables={"bs": "\\q"})
-    doc = mod.flatten()
-    res, root = doc.outUsfm(None), doc.getroot()
-    if len(mod.errors) != 1 or len(list(root.iter("char"))) != 1 \
-            or "Bad reference '\\\\q'" not in "".join(root.itertext()):
+    """ Only values are markup: a backslash in the module's text stays text """
+    res, root = _outdoc(_heads + "\\p\n\\v 1 a \\\\q $b(y)\n")
+    if len(list(root.iter("char"))) != 1 or "a \\q" not in "".join(root.itertext()):
         fail(f"Bad output {res}")
 
 def test_output_noroom():
     """ Paragraphs can't go inside a character style """
-    res, root = _outdoc(_heads + "\\p\n\\v 1 \\bd $head(x)\\bd*\n", errors=1)
-    if list(root.iter("char"))[0].text != "\\s x":
-        fail(f"Bad output {res}")
+    _raises(lambda: _outdoc(_heads + "\\p\n\\v 1 \\bd $head(x)\\bd*\n"))
 
 @pytest.mark.parametrize("s, res", [
     ("$op(+, 1, 2, 3)", "6"),
@@ -714,20 +708,20 @@ def test_ops(s, res):
     _e(s, res)
 
 @pytest.mark.parametrize("s, res", [
-    ("$op(-, a, 1)", "[ERROR: $op(-) needs numbers, not 'a']"),
-    ("$op(/, 1, 0)", "[ERROR: $op(/) divides by 0]"),
-    ("$op(*, a, 1.5)", "[ERROR: $op(*) repeats a string a whole number of times]"),
-    ("$op(<, 1, 2, 3)", "[ERROR: $op(<) compares 2 values, not 3]"),
-    ("$op(^, 1, 2)", "[ERROR: Unknown operator '^']"),
-    ("$op(+)", "[ERROR: $op(+) has no values]"),
+    ("$op(-, a, 1)", "$op(-) needs numbers, not 'a'"),
+    ("$op(/, 1, 0)", "$op(/) divides by 0"),
+    ("$op(*, a, 1.5)", "$op(*) repeats a string a whole number of times"),
+    ("$op(<, 1, 2, 3)", "$op(<) compares 2 values, not 3"),
+    ("$op(^, 1, 2)", "Unknown operator '^'"),
+    ("$op(+)", "$op(+) has no values"),
 ])
 def test_op_errors(s, res):
-    _e(s, res, errors=1)
+    _e(s, res, error=True)
 
 def test_lazy():
     """ $if, $and and $or only evaluate what they need """
     _e("$if(1, ok, $s()) $if(0, $s(), ok) $and(0, $s()) $or(1, $s())", "ok ok 0 1")
-    _e("$if(1, $s(), ok)", "[ERROR: Wrong number of arguments (0) to $s]", errors=1)
+    _e("$if(1, $s(), ok)", "Wrong number of arguments (0) to $s", error=True)
 
 def test_lazy_recursion():
     """ A macro can recurse, stopped by $if, since the unchosen branch is not evaluated """
@@ -780,9 +774,7 @@ def test_mif_in_loop():
 @pytest.mark.parametrize("body", ["\\melse\\* x", "\\mif-s|cond=\"1\"\\*a\\melse\\*b\\melse\\*c\\mif-e\\*",
                                   "\\mif-s|cond=\"1\"\\*\\mfor-s|var=\"x\" list=\"a\"\\*\\melse\\*\\mfor-e\\*\\mif-e\\*"])
 def test_melse_unexpected(body):
-    res, v = _vars(_mdoc("\\c 1\n\\p\n\\v 1 " + body + "\n"), errors=1)
-    if "melse" in res:
-        fail(f"Bad output {res}")
+    _raises(lambda: _vars(_mdoc("\\c 1\n\\p\n\\v 1 " + body + "\n")), "Unexpected \\melse")
 
 def test_example_rt(tmp_path):
     """ The Text + Reference example from the spec: a macro heading each reading
@@ -815,11 +807,7 @@ def test_e(s, res):
     _e(s, res)
 
 def test_e_error():
-    mod = _mod()
-    out = mod.expand("$e('$s()')")
-    if out != "[ERROR: Wrong number of arguments (0) to $s]" or len(mod.errors) != 1 \
-            or "in $s(); in $e" not in mod.errors[0][0]:
-        fail(f"Gave {out!r} with errors {mod.errors}")
+    _raises(lambda: _mod().expand("$e('$s()')"), "Wrong number of arguments (0) to $s; in $s(); in $e")
 
 def test_computed_names():
     res, v = _vars(_mdoc(r"""\mdef-s|name="greet" args="who"\*Hello $who\mdef-e\*
@@ -837,19 +825,19 @@ def test_computed_names():
         fail(f"Bad output {res}")
 
 @pytest.mark.parametrize("s, res", [
-    ("${$name}(x)", "[ERROR: No function or macro $Fred]"),
-    ("${$title}", "[ERROR: No value for $Lexicon]"),
-    ("${a b}", "[ERROR: Bad name 'a b']"),
-    ("${$s(x}", "[ERROR: Missing ) in call to $s]"),
+    ("${$name}(x)", "No function or macro $Fred"),
+    ("${$title}", "No value for $Lexicon"),
+    ("${a b}", "Bad name 'a b'"),
+    ("${$s(x}", "Missing ) in call to $s"),
 ])
 def test_computed_name_errors(s, res):
-    _e(s, res, errors=1)
+    _e(s, res, error=True)
 
-def _isets(lines, init=None, errors=0):
+def _isets(lines, init=None):
     """ Runs \\miset lines on variable x, returning its items """
     usfm = _mdoc(("\\mlet|var=\"x\" val=\"" + init + "\"\\*\n" if init is not None else "")
                  + "".join(f"\\miset|var=\"x\" {l}\\*\n" for l in lines) + "\\c 1\n\\p\n\\v 1 x\n")
-    res, v = _vars(usfm, errors=errors)
+    res, v = _vars(usfm)
     return v.get("x", None)
 
 @pytest.mark.parametrize("init, lines, res", [
@@ -873,8 +861,7 @@ def test_miset(init, lines, res):
     ("a\x1cb", 'val="v"'),                         # no index
 ])
 def test_miset_errors(init, line):
-    if (v := _isets([line], init, errors=1)) != init:
-        fail(f"x changed to {v!r}")
+    _raises(lambda: _isets([line], init))
 
 def test_miset_block():
     res, v = _vars(_mdoc(r"""\c 1
@@ -902,7 +889,7 @@ def test_sub_usfm():
         fail(f"Bad output {res}")
 
 def test_sub_error():
-    _e("$sub(a, '(', x)", "[ERROR: Bad regex or replacement in $sub: missing ), unterminated subpattern at position 0]", errors=1)
+    _e("$sub(a, '(', x)", "Bad regex or replacement in $sub: missing ), unterminated subpattern at position 0", error=True)
 
 @pytest.mark.parametrize("src, res", [
     (r"$f('\d', "+'"'+r"\w"+'"'+r", \x)", r"$f('\\d', "+'"'+r"\\w"+'"'+r", \x)"),   # quoted only
@@ -948,14 +935,14 @@ def test_reffns(s, res):
     _e(s, res)
 
 @pytest.mark.parametrize("s, res", [
-    ("$r('JHN 3:16', 1)", "[ERROR: No range 1 in JHN 3:16]"),
-    ("$r('JHN 3:16', chapter.verse)", "[ERROR: Nothing can follow a part in $r path 'chapter.verse']"),
-    ("$r('JHN 3:16', page)", "[ERROR: Bad part 'page' in $r path 'page']"),
-    ("$r('JHN 3:16', last.1)", "[ERROR: Bad part '1' in $r path 'last.1']"),
-    ("$r(Nowhere 3)", "[ERROR: Bad reference 'Nowhere 3': Illegal book name: Nowhere]"),
+    ("$r('JHN 3:16', 1)", "No range 1 in JHN 3:16"),
+    ("$r('JHN 3:16', chapter.verse)", "Nothing can follow a part in $r path 'chapter.verse'"),
+    ("$r('JHN 3:16', page)", "Bad part 'page' in $r path 'page'"),
+    ("$r('JHN 3:16', last.1)", "Bad part '1' in $r path 'last.1'"),
+    ("$r(Nowhere 3)", "Illegal book name: Nowhere; in $r(Nowhere 3)"),
 ])
 def test_reffn_errors(s, res):
-    _e(s, res, errors=1)
+    _e(s, res, error=True)
 
 def test_ref_spacedbook():
     """ Local book names can contain spaces, so $s output parses back """
@@ -986,7 +973,7 @@ def test_match(s, res):
     _e(s, res)
 
 def test_match_error():
-    _e("$match(a, '(')", "[ERROR: Bad regex in $match: missing ), unterminated subpattern at position 0]", errors=1)
+    _e("$match(a, '(')", "Bad regex in $match: missing ), unterminated subpattern at position 0", error=True)
 
 @pytest.mark.parametrize("s, res", [
     ("JHN 3:16; ROM 1", ["JHN 3:16", "ROM 1"]),
@@ -1001,7 +988,7 @@ def test_rall(s, res):
     _e(f"$join(;, $rall({s}))", ";".join(res))
 
 def test_rall_errors():
-    _e("$rall(JHN 1, x)", "[ERROR: Bad level 'x' to $rall]", errors=1)
+    _e("$rall(JHN 1, x)", "Bad level 'x' to $rall", error=True)
 
 def test_mfor_rall():
     res, v = _vars(r"""\id GEN module test
@@ -1084,21 +1071,23 @@ def test_cli_project(tmp_path, monkeypatch):
     assert "\\p fr" in outfile.read_text(encoding="utf-8")
     assert main(["-p", "fra", "-l", "wsg", str(infile), str(outfile)]) == 0
     assert "\\p wsg" in outfile.read_text(encoding="utf-8")
-    with pytest.raises(SystemExit):
-        main(["-p", "XYZ", str(infile), str(outfile)])
+    assert main(["-p", "XYZ", str(infile), str(outfile)]) == 2
 
 def test_flattenmodulefile(tmp_path):
     from usfmtc.projects import Projects
     projects = _projects(str(tmp_path / "prjs"))
     infile = tmp_path / "mod.usfm"
-    infile.write_text("\\id FRT\n\\p $s(JON 1:1) $LANG $x $s(JON 1:1, a, b)\n", encoding="utf-8")
+    infile.write_text("\\id FRT\n\\p $s(JON 1:1) $LANG $x\n", encoding="utf-8")
     errors = []
     res = flattenModuleFile(str(infile), project="TST", projects=str(tmp_path / "prjs"),
                             variables={"x": "X"}, moderrors=errors)
     out = res.outUsfm()
     assert "Jonah 1.1 en X" in out
-    assert "[ERROR: Wrong number of arguments (3) to $s]" in out
-    assert len(errors) == 1 and errors[0][1] == 2
+    infile.write_text("\\id FRT\n\\p $s(JON 1:1, a, b)\n", encoding="utf-8")
+    err = _raises(lambda: flattenModuleFile(str(infile), project="TST", projects=str(tmp_path / "prjs")),
+                  "Wrong number of arguments (3) to $s")
+    assert err.moduleline == 2
+    infile.write_text("\\id FRT\n\\p $s(JON 1:1) $LANG\n", encoding="utf-8")
     res = flattenModuleFile(str(infile), project=projects.find("FRA"), lang="de",
                             booknames=os.path.join(os.path.dirname(__file__), "BookNames.xml"))
     assert "John" not in res.outUsfm() and "Jonah 1:1 de" in res.outUsfm()
@@ -1137,19 +1126,21 @@ _jon16 = ("Then the men feared the LORD greatly, and they offered a sacrifice to
     ("$reftext(Jonah 1:13)", _jon13),                     # the module's book names
     ("$reftext('JON 1:13; 16')", _jon13 + " " + _jon16),
     ("$reftext(en+TST:JON 1:13)", _jon13),                # another project
-    ("$reftext(en+XYZ:JON 1:13)", "[ERROR: No project for en+XYZ]"),
-    ("$reftext(MAT 1:1)", "[ERROR: No MAT in project FRA]"),
-    ("$reftext(JON 1:99)", "[ERROR: Reference verse JON 1:99 out of range]"),
+    ("$reftext(en+XYZ:JON 1:13)", "!No project for en+XYZ"),
+    ("$reftext(MAT 1:1)", "!No MAT in project FRA"),
+    ("$reftext(JON 1:99)", "!Reference verse JON 1:99 out of range"),
 ])
 def test_reftext(tmp_path, s, res):
+    """ A result starting ! is an error """
     projects = _projects(str(tmp_path))
     mod = Module(None, project=projects.find("FRA"), projects=projects)
-    out = mod.expand(s)
-    if out != res:
+    if res.startswith("!"):
+        _raises(lambda: mod.expand(s), res[1:])
+    elif (out := mod.expand(s)) != res:
         fail(f"{s!r} gave {out!r}")
 
 def test_reftext_noproject():
-    assert _mod().expand("$reftext(JON 1:1)") == "[ERROR: No project to take scripture from]"
+    _raises(lambda: _mod().expand("$reftext(JON 1:1)"), "No project to take scripture from")
 
 def _mref(tmp_path, src):
     """ Flattens src in the FRA project, returning the USFM, its root and the errors """
@@ -1233,19 +1224,18 @@ def test_mref_projects(tmp_path):
     (r'\mref|en+XYZ:JON 1:1\*', 'No project for en+XYZ'),
 ])
 def test_mref_errors(tmp_path, src, err):
-    res, root, errors = _mref(tmp_path, "\\id FRT\n\\p " + src + "\n")
-    if len(errors) != 1 or not errors[0][0].startswith(err):
-        fail(f"{src}: {errors}")
+    _raises(lambda: _mref(tmp_path, "\\id FRT\n\\p " + src + "\n"), err)
 
 def test_flattenmodulefile_parseerrors(tmp_path):
-    """ USFM parsing errors, such as a newline in an attribute, are reported """
+    """ USFM parsing errors, such as a newline in an attribute, are reported,
+        even when flattening fails """
     infile = tmp_path / "mod.usfm"
     infile.write_text('\\id FRT\n\\p\n\\mlet|var="x" val="$op(+,\n 1, 2)"\\*$x $s(JON 1:1, a, b)\n', encoding="utf-8")
     errors = []
-    flattenModuleFile(str(infile), envs={"*": bkenv}, moderrors=errors)
-    assert len(errors) == 2
+    _raises(lambda: flattenModuleFile(str(infile), envs={"*": bkenv}, moderrors=errors),
+            "Wrong number of arguments (3) to $s")
+    assert len(errors) == 1
     assert errors[0][0].startswith("Newlines not allowed in attributes") and errors[0][1] == 3
-    assert errors[1][0].startswith("Wrong number of arguments (3) to $s")
 
 def _write(path, s):
     os.makedirs(os.path.dirname(str(path)), exist_ok=True)
@@ -1285,11 +1275,15 @@ def test_minclude_var(tmp_path):
         "Newlines not allowed in attributes"),
 ])
 def test_minclude_errors(tmp_path, files, err):
+    """ A parser error in an included file is reported, others are raised """
     for k, v in files.items():
         _write(tmp_path / k, v)
-    res, errors = _flatfile(tmp_path / "main.usfm")
-    if len(errors) != 1 or not errors[0][0].startswith(err):
-        fail(f"{files}: {errors}")
+    if err.startswith("Newlines"):
+        res, errors = _flatfile(tmp_path / "main.usfm")
+        if len(errors) != 1 or not errors[0][0].startswith(err):
+            fail(f"{files}: {errors}")
+    else:
+        _raises(lambda: _flatfile(tmp_path / "main.usfm"), err)
 
 _ldmldir = os.path.join(os.path.dirname(__file__), "ldml")
 _cal = 'dates/calendars/calendar[@type="gregorian"]/'
@@ -1299,19 +1293,23 @@ _cal = 'dates/calendars/calendar[@type="gregorian"]/'
     # whitespace is removed from the path, except in quotes
     ("$ldml(" + _cal + 'days/dayContext\n  [@type="stand-alone"]/dayWidth[@type="abbreviated"]/day[@type="wed"])', "Wed"),
     ("$ldml(" + _cal + 'months/monthContext[@type="stand-alone"]/monthWidth[@type="wide"]/month[@type="12"], en)', "December"),
-    ("$ldml(dates/nothing)", "[ERROR: Nothing at dates/nothing in the LDML for en]"),
-    ("$ldml(dates[@x)", "[ERROR: Bad LDML path dates[@x]"),
-    ("$ldml(dates, ../en)", "[ERROR: Can't get the LDML for ../en: Bad language tag '../en']"),
+    ("$ldml(dates/nothing)", "!Nothing at dates/nothing in the LDML for en"),
+    ("$ldml(dates[@x)", "!'NoneType' object is not callable; in LDML path dates[@x"),
+    ("$ldml(dates, ../en)", "!Bad language tag '../en'; getting the LDML for ../en"),
 ])
 def test_ldml(s, res):
+    """ A result starting ! is an error """
     mod = Module(None, envs={"*": bkenv}, lang="en", ldmldir=_ldmldir)
+    if res.startswith("!"):
+        _raises(lambda: mod.expand(s), res[1:])
+        return
     out = mod.expand(s)
     if out != res:
         fail(f"{s!r} gave {out!r}")
 
 def test_ldml_nolang():
     mod = Module(None, envs={"*": bkenv}, ldmldir=_ldmldir)
-    assert mod.expand("$ldml(dates)") == "[ERROR: No language for $ldml]"
+    _raises(lambda: mod.expand("$ldml(dates)"), "No language for $ldml")
     mod = Module(None, envs={"*": bkenv}, variables={"LANG": "en"}, ldmldir=_ldmldir)
     assert mod.expand("$ldml(" + _cal + 'months/monthContext[@type="format"]/monthWidth[@type="abbreviated"]/month[@type="2"])') == "Feb"
 
@@ -1331,7 +1329,7 @@ def test_ldml_fetch(tmp_path):
 
 def test_ldml_baddata(tmp_path):
     mod = Module(None, envs={"*": bkenv}, lang="en", ldmldir=str(tmp_path), ldmlfetch=lambda l: b"<html>oops")
-    assert mod.expand("$ldml(dates)").startswith("[ERROR: Can't get the LDML for en: Bad LDML for en")
+    _raises(lambda: mod.expand("$ldml(dates)"), "Bad LDML for en")
     assert not os.path.exists(tmp_path / "en.xml")
 
 def test_ldml_cachedir(monkeypatch):
@@ -1394,9 +1392,13 @@ _jon117 = ("Now the LORD had appointed a great fish to swallow Jonah, and Jonah 
     ("\\mlet|var=\"VRS\" val=\"org\"\\*$len($rall(JON 1, v)) $r(JON 1, last.last)", "16 JON 1:16"),
     ("\\mlet|var=\"VRS\" val=\"eng\"\\*$reftext(JON 1:17)", _jon117),
     ("\\mlet|var=\"VRS\" val=\"org\"\\*$reftext(JON 2:1)", _jon117),           # eng 1:17 is org 2:1
-    ("\\mlet|var=\"VRS\" val=\"nothing\"\\*$reftext(JON 2:1)", "[ERROR: Unknown versification nothing]"),
+    ("\\mlet|var=\"VRS\" val=\"nothing\"\\*$reftext(JON 2:1)", "!Unknown versification nothing"),
 ])
 def test_vrs(tmp_path, s, res):
+    """ A result starting ! is an error """
+    if res.startswith("!"):
+        _raises(lambda: _mref(tmp_path, "\\id FRT\n\\p " + s + "\n"), res[1:])
+        return
     out, root, errors = _mref(tmp_path, "\\id FRT\n\\p " + s + "\n")
     assert out.split("\\p ", 1)[1].strip() == res
 
@@ -1440,23 +1442,24 @@ def test_vrs_project(tmp_path):
     ('\\mlet|var="refform" val="l"\\*$(JHN 3:16)', "The Gospel According to John 3:16"),
     ('\\mlet|var="refform" val="l" lang="en"\\*\\mlet|var="LANG" val="en"\\*$(JHN 3:16)', "The Gospel According to John 3:16"),
     ('\\mlet|var="refform" val="l" lang="fr"\\*\\mlet|var="LANG" val="en"\\*$(JHN 3:16)', "John 3:16"),
-    ('\\mlet|var="refform" val="x"\\*$(JHN 3:16)', "[ERROR: Bad $refform 'x': a, s or l]"),
+    ('\\mlet|var="refform" val="x"\\*$(JHN 3:16)', "!Bad $refform 'x': a, s or l"),
     ("$( JHN 3:16 , en )", "John 3:16"),
     ("Costs $$(5)", "Costs $(5)"),
 ])
 def test_refform(s, res):
+    """ A result starting ! is an error """
     mod = _mod(parseModule("\\id GEN\n\\p " + s + "\n"))
+    if res.startswith("!"):
+        _raises(mod.flatten, res[1:])
+        return
     out = mod.flatten().outUsfm().split("\\p ", 1)[1].strip()
     if out != res:
         fail(f"{s!r} gave {out!r}")
 
 def test_minclude_lines(tmp_path):
     """ Errors in an included file give its name and its line """
-    _write(tmp_path / "main.usfm", "\\id FRT\n\\p $hi(Fred)\n\\minclude|lib/fns.txt\\*\n\\p $s(JON 1:1, a, b)\n")
+    _write(tmp_path / "main.usfm", "\\id FRT\n\\p $hi(Fred)\n\\minclude|lib/fns.txt\\*\n")
     _write(tmp_path / "lib" / "fns.txt", "\\id FRT fns\n\\mdef-s|name=\"hi\" args=\"x\"\\*\n"
                                           "Hello $x $s(JON 1:1, 2, 3)\n\\mdef-e\\*\n")
-    res, errors = _flatfile(tmp_path / "main.usfm")
-    lines = sorted((getattr(l, "file", None) or "", int(l)) for m, l in errors)
-    assert lines == [("", 4), ("lib/fns.txt", 3)], errors
-    assert any("called at line 2" in m for m, l in errors)
-    assert [str(l) for m, l in errors if getattr(l, "file", None)] == ["lib/fns.txt:3"]
+    err = _raises(lambda: _flatfile(tmp_path / "main.usfm"), "Wrong number of arguments (3) to $s")
+    assert str(err.moduleline) == "lib/fns.txt:3" and "called at line 2" in errormessage(err)

@@ -786,3 +786,29 @@ def test_mrkr_index(s, mrkrs):
         fail(f"{s} has markers {res}")
     if r.str(force=2) != s:
         fail(f"{s} writes as {r.str(force=2)}")
+
+
+# A book code is \d\D. or \D.., so a verse with a part after a separator is not a book
+@pytest.mark.parametrize("s, parts", [
+    ("PSA 98:2-3a", [((98, 2, None), (98, 3, "a"))]),
+    ("PSA 98:1,3a", [(98, 1, None), (98, 3, "a")]),
+    ("PSA 98:3a,3b-4", [(98, 3, "a"), ((98, 3, "b"), (98, 4, None))]),
+    ("PSA 98:1,2-3a,3b-4,5-6", [(98, 1, None), ((98, 2, None), (98, 3, "a")),
+                                ((98, 3, "b"), (98, 4, None)), ((98, 5, None), (98, 6, None))]),
+])
+def test_subverse_continuations(s, parts):
+    def cvs(r):
+        return (r.chapter, r.verse, r.subverse)
+    rl = RefList(s)
+    assert [((cvs(r.first), cvs(r.last)) if isinstance(r, RefRange) else cvs(r)) for r in rl] == parts
+    assert all(r.first.book == "PSA" for r in rl)
+    assert str(rl) == s
+
+@pytest.mark.parametrize("s", ["PSA 1; 1JN", "JHN 3:16-18; 1JN 2", "1KI 2:3; 2KI 4"])
+def test_digit_books_after_separator(s):
+    assert str(RefList(s)) == s
+
+@pytest.mark.parametrize("bk", ["23A", "3A", "12B"])
+def test_bad_book_codes(bk):
+    with pytest.raises(SyntaxError):
+        Ref(f"{bk} 1:1")

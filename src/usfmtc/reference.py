@@ -170,19 +170,23 @@ def asmarkers(s: str, t: str) -> List[_MarkerRef]:
         i += 1
     return res if len(res) else None
 
-_bookre = re.compile(r"\A(?:[A-Z][A-Z0-9][A-Z0-9]|[0-9](?:[A-Z][A-Z]|[0-9][A-Z]|[A-Z][0-9]))$")
+# A book code is a letter and two letters or digits, or a digit, a letter, and a letter or digit.
+# A digit is never followed by a digit, so that 23A can't be a book.
+_bookre = re.compile(r"\A(?:[A-Z][A-Z0-9][A-Z0-9]|[0-9][A-Z][A-Z0-9])$")
 
 _regexes = {
     "book": r"""(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
-                    (?P<book>\d?{id})
+                    (?P<book>{bookid})
                     (?:\s+{chap})""",
     "booklax": r"""^(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
-                    (?P<book>(?!end)\d?{id})
+                    (?P<book>(?!end){bookid})
                     (?:\s+{chap})?""",
     "afterbook": r"(?:\s+{chap})",       # after a book name matched by the environment
     "booksep": r"[:.]",                 # between a TransId (langtag+product) and the book
 #    "id": r"(?:[\p{L}\p{Nl}\p{OIDS}-\p{Pat_Syn}-\p{Pat_WS}][\p{L}\p{Nl}\p{OIDS}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{OIDC}-\p{Pat_Syn}-\p{Pat_WS}]*)",
     "id": r"(?:[a-z][a-z0-9_]*[a-z0-9]?)",
+    # a leading digit has a letter and at least one more after it, so 3a is a verse, not a book
+    "bookid": r"(?:[0-9][a-z][a-z0-9_]*[a-z0-9]|{id})",
     "charref": r"(?:(?:[0-9]+|end)[+]?)",
     "wordrefanon": r"",
     "mrkref": r"(?:\!{id}(?:\[[0-9]+\])?(?:\!(?:[0-9]+|end)(?:[+]{charref})?)?)",
@@ -438,10 +442,11 @@ class Ref:
             raise SyntaxError("Cannot parse reference '{}' ({})".format(s[start:], s))
         gs = m.groupdict()
         p['chapter'] = intend(gs.get('chap', None))
-        p['verse'] = intend(gs.get('verse1', gs.get('verse2', None)))
-        p['subverse'] = gs.get('subv1', gs.get('subv2', None)) or None
-        p['word'] = intend(gs.get('word1', gs.get('word2', gs.get('word', None))))
-        p['char'] = intend(gs.get('char', gs.get('char1', gs.get('char2', None))))
+        # an unmatched group is there as None, so the alternatives are taken with or
+        p['verse'] = intend(gs.get('verse1') or gs.get('verse2'))
+        p['subverse'] = gs.get('subv1') or gs.get('subv2') or None
+        p['word'] = intend(gs.get('word1') or gs.get('word2') or gs.get('word'))
+        p['char'] = intend(gs.get('char') or gs.get('char1') or gs.get('char2'))
         mnum = "2" if 'mrk2' in gs else "1"
         p['mrkrs'] = asmarkers(gs.get('mrk'+mnum, None), gs.get('mrkn'+mnum, None))
         if 'book' not in p and context is not None and p['chapter'] is not None and p['verse'] is None and p['word'] is None:
@@ -593,7 +598,8 @@ class Ref:
             res.append(env.localchapter(getattr(self, 'chapter', 0)) if env else str(getattr(self, 'chapter', 0)))
             sep = env.cvsep if env else ':'
             start = "verse"
-        if getattr(self, 'verse', None) is not None and (force > 1 or neqa(context, self, 'verse')):
+        if getattr(self, 'verse', None) is not None and (force > 1 or neqa(context, self, 'verse')
+                                                          or neqa(context, self, 'subverse')):
             if len(res):
                 res.append(sep)
             elif start == "verse" and env:

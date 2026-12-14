@@ -15,20 +15,27 @@ from usfmtc.usfmgenerate import usx2usfm
 
 
 class ModuleError(Exception):
-    """ A failure in one expansion. As it passes out through the evaluation it
-        gathers context, innermost first, and the module line it happened on. """
-    def __init__(self, msg: str):
-        super().__init__(msg)
-        self.context = []
-        self.line = None
+    """ An error in a module """
 
-    def where(self, context: Optional[str] = None, line: Optional[int] = None):
-        """ Adds context, and the line if not yet known. Returns self to raise. """
-        if context:
-            self.context.append(context)
-        if self.line is None:
-            self.line = line
-        return self
+
+def note(err: Exception, context: Optional[str] = None, line: Optional[int] = None) -> Exception:
+    """ Adds where in the module err happened, as it passes out through the
+        flattener: context as a note (innermost first), and the module line as
+        err.moduleline if not yet known. Re-raise err itself (bare raise) so that
+        its traceback is kept. Returns err. """
+    if context:
+        if hasattr(err, "add_note"):
+            err.add_note(context)
+        else:                       # before Python 3.11
+            err.__notes__ = getattr(err, "__notes__", []) + [context]
+    if getattr(err, "moduleline", None) is None:
+        err.moduleline = line
+    return err
+
+
+def errormessage(err: Exception) -> str:
+    """ The message of an exception from flattening, followed by where it happened """
+    return "; ".join([str(err)] + list(getattr(err, "__notes__", [])))
 
 
 class Line(int):
@@ -53,13 +60,9 @@ class Line(int):
         return cls(pos.l + 1 + offset, pos.kw.get("file", None))
 
 
-class ModuleFatalError(Exception):
-    """ A failure that ends the run, such as macro calls nested too deeply """
-
-
 class Result:
-    """ A node in a parsed expression: literal text, a quoted literal or a parse error """
-    TEXT, QUOTED, ERROR, CALL, VAR = range(5)
+    """ A node in a parsed expression: literal text or a quoted literal """
+    TEXT, QUOTED, CALL, VAR = range(4)
 
     def __init__(self, s: str, kind: int = TEXT, src: Optional[str] = None, at: Optional[int] = None):
         self.s = s
@@ -77,9 +80,6 @@ class Result:
     def isliteral(self):
         """ Text that is output as is, quoted or not """
         return self.kind in (self.TEXT, self.QUOTED)
-
-    def iserror(self):
-        return self.kind == self.ERROR
 
     def iscall(self):
         return self.kind == self.CALL
@@ -199,11 +199,11 @@ def flattenModuleFile(fname: str, project=None, projects=None, booknames: Option
                     project and the projects of reference products. Defaults to the
                     current directory if project is a name.
         booknames:  a BookNames.xml for the module language, instead of the project's.
-        moderrors:  a list to which (message, line) is added for each error in the
-                    module: first those from parsing it, then those from flattening,
-                    which are also marked in the output.
-        Raises ValueError if the file can't be read or the project isn't found, and
-        ModuleFatalError if flattening has to stop. """
+        moderrors:  a list to which (message, line) is added for each error the USFM
+                    parser found in the module and the files it includes.
+        Raises ValueError if the file can't be read or the project isn't found.
+        Flattening stops at the first error, which is raised as is, with where in
+        the module it happened added (see note and errormessage). """
     from usfmtc.usfm import readFile
     from usfmtc.projects import Projects
     from usfmtc.reference import BookNamesEnvironment
@@ -227,10 +227,11 @@ def flattenModuleFile(fname: str, project=None, projects=None, booknames: Option
         lang = kw.get("lang", None) or (project.lang if project is not None else "*")
         envs[lang] = BookNamesEnvironment(booknames)
     mod = Module(doc, envs=envs, project=project, projects=projects, path=fname, **kw)
-    res = mod.flatten()
-    if moderrors is not None:
-        moderrors.extend(_parseerrors(doc) + mod.errors)
-    return res
+    try:
+        return mod.flatten()
+    finally:
+        if moderrors is not None:
+            moderrors.extend(_parseerrors(doc) + mod.errors)
 
 
 class Module:
@@ -242,10 +243,10 @@ class Module:
         gives initial global variables: name -> value, where a value is a string
         (its "*" form) or a dict of language tag -> string.
 
-        Errors are collected in errors as (message, module line or None), where
-        the message ends with where the error happened, innermost first. """
+        Flattening stops at the first error, raising it with where in the module
+        it happened added (see note). errors holds the USFM parser's errors in
+        included files, as (message, module line or None). """
 
-    errorfmt = "[ERROR: {}]"
     _protect = "\ufdd0"       # stands for a backslash of plain text while output is parsed
     listsep = "\x1c"
     pairsep = "\x1e"       # between key and value in a dict item
@@ -295,7 +296,6 @@ class Module:
         self.path = path
         self.ldmlopts = {"ldmldir": ldmldir, "refresh": refreshldml, "fetch": ldmlfetch}
         self.ldmls = {}             # lang -> LDML tree, got once per flattening
-        self.active = []            # what is running (macro calls, loops), outermost first
         self.locs = []              # (Pos, string) being expanded, innermost last
         for k in dir(self.__class__):
             v = getattr(self.__class__, k)
@@ -325,13 +325,11 @@ class Module:
             stack holds the files being included. """
         for e in [e for e in root.iter("ms") if e.get("style", None) == "minclude"]:
             try:
-                rep = [self._include(e, path, stack)]
-            except ModuleError as err:
-                rep = self._report(err.where("in \\minclude", self._lineof(e)))
-            if isinstance(rep, list):
-                self._splice(e.parent, e, rep)
-            else:
-                self._replace(e.parent, e, rep)
+                rep = self._include(e, path, stack)
+            except Exception as err:
+                note(err, "in \\minclude", self._lineof(e))
+                raise
+            self._splice(e.parent, e, [rep])
 
     def _include(self, e, path: Optional[str], stack: List[str]):
         """ The root of the module file that \\minclude e names, without its \\id """
@@ -381,14 +379,14 @@ class Module:
                 if stack and self.blocks[stack[-1][0].get("style")] == s:
                     pairs.append((*stack.pop(), e))
                 else:
-                    self._report(ModuleError(f"Unexpected \\{s}"), self._lineof(e))
+                    raise note(ModuleError(f"Unexpected \\{s}"), line=self._lineof(e))
             elif s in middles:
                 if stack and stack[-1][1] is None and self.middles.get(stack[-1][0].get("style")) == s:
                     stack[-1][1] = e
                 else:
-                    self._report(ModuleError(f"Unexpected \\{s}"), self._lineof(e))
+                    raise note(ModuleError(f"Unexpected \\{s}"), line=self._lineof(e))
         for e, m in stack:
-            self._report(ModuleError(f"Missing \\{self.blocks[e.get('style')]}"), self._lineof(e))
+            raise note(ModuleError(f"Missing \\{self.blocks[e.get('style')]}"), line=self._lineof(e))
         for s, m, e in pairs:
             self._gatherblock(root, s, e)
             if m is not None:       # the middle holds the rest of the block
@@ -435,8 +433,9 @@ class Module:
             self.topdefs.add(e)
             try:
                 self._defmacro(e)
-            except ModuleError as err:
-                self._report(err.where("in \\mdef-s", self._lineof(e)))
+            except Exception as err:
+                note(err, "in \\mdef-s", self._lineof(e))
+                raise
 
     def _defmacro(self, e):
         name = self._attr(e, "name").strip()
@@ -464,14 +463,15 @@ class Module:
         if rest is not None:
             bindings[rest] = self._list(args[len(params):])
         if self.depth >= self.maxdepth:
-            raise ModuleFatalError(f"Macro calls nested more than {self.maxdepth} deep in ${name}")
+            raise ModuleError(f"Macro calls nested more than {self.maxdepth} deep in ${name}")
         self.depth += 1
-        self.active.append(f"in macro ${name}" + (f" called at line {line}" if line else ""))
         try:
             return self._usfm(self._runblock(body, bindings, chain=False)).strip()
+        except Exception as err:
+            note(err, f"in macro ${name}" + (f" called at line {line}" if line else ""))
+            raise
         finally:
             self.depth -= 1
-            self.active.pop()
 
     @staticmethod
     def _gatherblock(root, start, end):
@@ -572,10 +572,13 @@ class Module:
                 self._walk(c)
                 rep = None
             else:
-                #try:
-                rep = fn(c) or ""
-                #except ModuleError as err:
-                #    rep = self._report(err.where(f"in \\{c.get('style')}", self._lineof(c)))
+                try:
+                    rep = fn(c) or ""
+                except Exception as err:
+                    line = self._lineof(c)
+                    at = f" at line {line}" if line is not None and getattr(err, "moduleline", None) not in (None, line) else ""
+                    note(err, f"in \\{c.get('style')}{at}", line)
+                    raise
             frag = None
             if c.tail:
                 text, frag = self._output(c.tail, getattr(c, "tailpos", None))
@@ -597,25 +600,20 @@ class Module:
         text = "".join(t for t, v in parts)
         if not any(v and "\\" in t for t, v in parts):
             return text, None
-        try:
-            return text, self._fragment(parts)
-        except ModuleError as err:
-            self._report(err, self._line())
-            return text, None
+        return text, self._fragment(parts)
 
     def _place(self, parent, ph, text, frag):
         """ Puts the parsed text frag in parent in place of the placeholder ph, or
             as its text if ph is None. Returns the element now holding what
-            followed. If the markup can't go there, the text goes in as is. """
+            followed. """
         if ph is None:
             ph = frag.__class__("ms", {}, parent=parent)
             parent.insert(0, ph)
         try:
             return self._splice(parent, ph, [frag])
-        except ModuleError as err:
-            self._report(err.where("in output text"), self._lineof(parent))
-            self._replace(parent, ph, text)
-            return parent
+        except Exception as err:
+            note(err, "in output text", self._lineof(parent))
+            raise
 
     def _fragment(self, parts):
         """ Parses the (text, is value) parts as USFM. Only values are markup.
@@ -626,7 +624,8 @@ class Module:
             doc = readFile("\\id GEN\n\\p " + s, informat="usfm",
                            grammar=getattr(self.doc, "grammar", None))
         except Exception as err:
-            raise ModuleError(f"Can't parse output {self._brief(s)!r}: {err}")
+            note(err, f"in parsing output {self._brief(s)!r}")
+            raise
         if doc is None:
             raise ModuleError(f"Can't parse output {self._brief(s)!r}")
         root = doc.getroot()
@@ -727,9 +726,8 @@ class Module:
         return inline.el
 
     def expand(self, s: str, pos=None, where: Optional[str] = None) -> str:
-        """ Expands a content string, which starts at pos in the module. Each top
-            level expansion that fails is replaced by an error marker and the error
-            recorded, with where as its outermost context. """
+        """ Expands a content string, which starts at pos in the module. If an
+            expansion fails, where is the outermost context added to the error. """
         return "".join(t for t, v in self._expandparts(s, pos, where))
 
     def _expandparts(self, s: str, pos=None, where: Optional[str] = None):
@@ -742,28 +740,24 @@ class Module:
                     res.append((n.s, False))
                     continue
                 try:
-                    if n.iserror():
-                        raise ModuleError(n.s)
                     v = self._eval(n)
                     if self.listsep in v or self.pairsep in v:
-                        raise ModuleError("A list can't be output, use $join()").where(
-                            f"in {self._brief(n.src)}")
+                        raise note(ModuleError("A list can't be output, use $join()"),
+                                     f"in {self._brief(n.src)}")
                     res.append((v, True))
-                except ModuleError as err:
-                    res.append((self._report(err.where(where, self._line(n.at))), False))
+                except Exception as err:
+                    note(err, where, self._line(n.at))
+                    raise
         finally:
             self.locs.pop()
         return res
 
     def evaluate(self, s: str, pos=None) -> str:
-        """ Expands a string, which starts at pos in the module, raising ModuleError
-            on any failure, so that a failed value is never used """
+        """ Expands a string, which starts at pos in the module """
         res = []
         self.locs.append((pos, s))
         try:
             for n in self._parse(s, 0, "")[0]:
-                if n.iserror():
-                    raise ModuleError(n.s).where(line=self._line(n.at))
                 res.append(self._eval(n))
         finally:
             self.locs.pop()
@@ -774,15 +768,9 @@ class Module:
         v = e.get(name, "")
         try:
             return self.evaluate(v, getattr(e, "pos", None))
-        except ModuleError as err:
-            raise err.where(f'in {name}="{self._brief(v)}"')
-
-    def _report(self, err: ModuleError, line: Optional[int] = None) -> str:
-        """ Records an error with its context and what is running, returning the
-            error marker for the output """
-        err.where(line=line)
-        self.errors.append(("; ".join([str(err)] + err.context + self.active[::-1]), err.line))
-        return self.errorfmt.format(err)
+        except Exception as err:
+            note(err, f'in {name}="{self._brief(v)}"')
+            raise
 
     def _line(self, at: Optional[int] = None) -> Optional[int]:
         """ The module line of offset at in the string being expanded """
@@ -808,8 +796,9 @@ class Module:
             if n.namenodes is not None:
                 try:
                     return self.getvar(self._name(n.namenodes))
-                except ModuleError as err:
-                    raise err.where(f"in {self._brief(n.src)}", self._line(n.at))
+                except Exception as err:
+                    note(err, f"in {self._brief(n.src)}", self._line(n.at))
+                    raise
             if self._findvar(n.s) is None:
                 return n.src                # not a variable, so literal
             return self.getvar(n.s)
@@ -831,10 +820,17 @@ class Module:
             except TypeError:
                 raise ModuleError(f"Wrong number of arguments ({len(args)}) to ${name}")
             return fn(*args)
-        except ModuleError as err:
-            # the innermost call is shown in full, the calls around it by name
-            raise err.where(f"in ${name}" if err.context else f"in {self._brief(n.src)}",
-                            self._line(n.at))
+        except Exception as err:
+            # the innermost call is shown in full, the calls around it by name.
+            # A macro call says where it is itself.
+            if name in self.macros:
+                ctx = None
+            elif getattr(err, "__notes__", None):
+                ctx = f"in ${name}"
+            else:
+                ctx = f"in {self._brief(n.src)}"
+            note(err, ctx, self._line(n.at))
+            raise
 
     def _name(self, nodes) -> str:
         """ Evaluates the contents of ${...} as a name """
@@ -880,22 +876,14 @@ class Module:
                 nodes.append(Result(m.group(0), Result.VAR, s[i:m.end()+1], i))
                 i = m.end() + 1
             elif nxt == "{":                    # ${...} computes a name
-                try:
-                    inner, j = self._parse(s, i+2, "}")
-                except ModuleError as err:
-                    if stops:
-                        raise
-                    flush()
-                    nodes.append(Result(str(err), Result.ERROR, at=i))
-                    i = len(s)
-                    continue
+                inner, j = self._parse(s, i+2, "}")
                 if j >= len(s):                 # no }, so literal
                     text.append("$")
                     i += 1
                     continue
                 flush()
                 if s[j+1:j+2] == "(":
-                    node, i = self._call(s, s[i+1:j+1], i, j+2, stops)
+                    node, i = self._parsecall(s, s[i+1:j+1], i, j+2)
                 else:
                     node, i = Result(s[i:j+1], Result.VAR, s[i:j+1], i), j+1
                 node.namenodes = inner
@@ -907,7 +895,7 @@ class Module:
                 flush()                         # $(...) is a call with no name
                 if (m.group(0) in self.functions or m.group(0) in self.macros) \
                         and s[m.end():m.end()+1] == "(":
-                    call, i = self._call(s, m.group(0), i, m.end() + 1, stops)
+                    call, i = self._parsecall(s, m.group(0), i, m.end() + 1)
                     nodes.append(call)
                 else:
                     nodes.append(Result(m.group(0), Result.VAR, s[i:m.end()], i))
@@ -917,16 +905,6 @@ class Module:
                 i += 1
         flush()
         return nodes, i
-
-    def _call(self, s: str, name: str, start: int, i: int, stops: str):
-        """ Parses a call as _parsecall. In an argument a syntax error is raised,
-            but at the top level it becomes an error node, which consumes the rest. """
-        try:
-            return self._parsecall(s, name, start, i)
-        except ModuleError as err:
-            if stops:
-                raise
-            return Result(str(err), Result.ERROR, at=start), len(s)
 
     def _parsecall(self, s: str, name: str, start: int, i: int):
         """ Parses the argument list of a call; i is just after the '('. """
@@ -1101,10 +1079,7 @@ class Module:
     def _refs(self, ref: str, env: Environment) -> RefList:
         """ Parses a reference list, which may use the local book names of env,
             in the module's versification """
-        #try:
         refs = RefList(ref, env=env, versification=self._vrs())
-        #except (SyntaxError, ValueError) as err:
-        #    raise ModuleError(f"Bad reference {ref!r}: {err}")
         if not len(refs):
             raise ModuleError("Empty reference")
         return refs
@@ -1445,12 +1420,14 @@ class Module:
         if lang not in self.ldmls:
             try:
                 self.ldmls[lang] = getFlatLdml(lang, **self.ldmlopts)
-            except (OSError, ValueError) as err:
-                raise ModuleError(f"Can't get the LDML for {lang}: {err}")
+            except Exception as err:
+                note(err, f"getting the LDML for {lang}")
+                raise
         try:
             e = self.ldmls[lang].getroot().find(path)
-        except (SyntaxError, TypeError, KeyError) as err:     # all from bad paths
-            raise ModuleError(f"Bad LDML path {path}")
+        except Exception as err:
+            note(err, f"in LDML path {path}")
+            raise
         if e is None:
             raise ModuleError(f"Nothing at {path} in the LDML for {lang}")
         return (e.text or "").strip()
@@ -1463,10 +1440,7 @@ class Module:
         res = []
         for r in self._refs(ref, self._env(None)):
             doc, pr, pvrs = self._torefs(r, self._project(r.first.product))
-            try:
-                res.append(doc.gettext(pr))
-            except ValueError as err:
-                raise ModuleError(str(err))
+            res.append(doc.gettext(pr))
         return " ".join(t for t in res if t)
 
     # \mrefconfig settings and their defaults. notes and milestones are sets of
@@ -1519,11 +1493,8 @@ class Module:
             doc, pr, pvrs = self._torefs(r, project)
             first = last != (project, r.first.book)     # the intro comes once per book
             last = (project, r.first.book)
-            #try:
             sub = doc.getrefs(pr, addintro=conf["intro"] and first, titles=conf["intro"] and first,
-                                  headers=True, chapters=conf["chapters"])
-            #except ValueError as err:
-            #    raise ModuleError(str(err))
+                              headers=True, chapters=conf["chapters"])
             if pvrs is not None:        # into the module's versification
                 self._reversify(sub, pr, pvrs)
             res.append(self._filterrefs(sub, conf))
@@ -1666,11 +1637,11 @@ class Module:
         try:
             for i, item in enumerate(items):
                 frame[name] = {"*": item}
-                self.active.append(f"in \\mfor-s at line {self._lineof(e)} with ${name}={self._brief(item)!r} (item {i})")
                 try:
                     res.append(self._runblock(e))
-                finally:
-                    self.active.pop()
+                except Exception as err:
+                    note(err, f"with ${name}={self._brief(item)!r} (item {i})")
+                    raise
         finally:
             if saved is None:
                 frame.pop(name, None)
