@@ -286,7 +286,7 @@ class USX:
         reversify(self, srcvrs, tgtvrs, reverse=rev, **kw)
 
     def saveAs(self, outfpath, outformat=None, addesids=False, grammar=None,
-                gramfile=None, version=None, altparser=False, **kw):
+                gramfile=None, version=None, altparser=False, fallback="usfm", **kw):
         """ Saves the document to a file in the appropriate format, either given
             or inferred from the filename extension. """
         if outformat is None:
@@ -295,7 +295,7 @@ class USX:
         else:
             outtype = outformat
         if outtype is None:
-            return
+            outtype = fallback
 
         if outtype == "usx":
             if addesids:
@@ -303,12 +303,14 @@ class USX:
             return self.outUsx(outfpath, **kw)
         elif outtype == "usj":
             return self.outUsj(outfpath, **kw)
-        elif outtype == "usfm":
+        elif outtype is not None and outtype.startswith("usfm"):
             if outtype == "usfm3.0":
                 outtype = "usfm"
                 if version is None:
                     version = "3.0"
             return self.outUsfm(grammar=grammar, file=outfpath, outversion=version, altparser=altparser, **kw)
+        else:
+            raise SyntaxError(f"Unknown output format {outtype} for {outfpath}")
 
     def canonicalise(self, version=None):
         """ Canonicalises the text especially with regard to whitespace """

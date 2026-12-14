@@ -572,10 +572,10 @@ class Module:
                 self._walk(c)
                 rep = None
             else:
-                try:
-                    rep = fn(c) or ""
-                except ModuleError as err:
-                    rep = self._report(err.where(f"in \\{c.get('style')}", self._lineof(c)))
+                #try:
+                rep = fn(c) or ""
+                #except ModuleError as err:
+                #    rep = self._report(err.where(f"in \\{c.get('style')}", self._lineof(c)))
             frag = None
             if c.tail:
                 text, frag = self._output(c.tail, getattr(c, "tailpos", None))
@@ -1101,10 +1101,10 @@ class Module:
     def _refs(self, ref: str, env: Environment) -> RefList:
         """ Parses a reference list, which may use the local book names of env,
             in the module's versification """
-        try:
-            refs = RefList(ref, env=env, versification=self._vrs())
-        except (SyntaxError, ValueError) as err:
-            raise ModuleError(f"Bad reference {ref!r}: {err}")
+        #try:
+        refs = RefList(ref, env=env, versification=self._vrs())
+        #except (SyntaxError, ValueError) as err:
+        #    raise ModuleError(f"Bad reference {ref!r}: {err}")
         if not len(refs):
             raise ModuleError("Empty reference")
         return refs
@@ -1519,11 +1519,11 @@ class Module:
             doc, pr, pvrs = self._torefs(r, project)
             first = last != (project, r.first.book)     # the intro comes once per book
             last = (project, r.first.book)
-            try:
-                sub = doc.getrefs(pr, addintro=conf["intro"] and first, titles=conf["intro"] and first,
+            #try:
+            sub = doc.getrefs(pr, addintro=conf["intro"] and first, titles=conf["intro"] and first,
                                   headers=True, chapters=conf["chapters"])
-            except ValueError as err:
-                raise ModuleError(str(err))
+            #except ValueError as err:
+            #    raise ModuleError(str(err))
             if pvrs is not None:        # into the module's versification
                 self._reversify(sub, pr, pvrs)
             res.append(self._filterrefs(sub, conf))

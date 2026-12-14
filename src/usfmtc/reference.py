@@ -173,10 +173,10 @@ def asmarkers(s: str, t: str) -> List[_MarkerRef]:
 _bookre = re.compile(r"\A(?:[A-Z][A-Z0-9][A-Z0-9]|[0-9](?:[A-Z][A-Z]|[0-9][A-Z]|[A-Z][0-9]))$")
 
 _regexes = {
-    "book": r"""(?P<transid>(?:[a-z][a-z0-9_-]*(?:[+][a-z0-9_-]+)*|[+]){booksep})?
+    "book": r"""(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
                     (?P<book>\d?{id})
                     (?:\s+{chap})""",
-    "booklax": r"""^(?P<transid>(?:[a-z][a-z0-9_-]*(?:[+][a-z0-9_-]+)*|[+]){booksep})?
+    "booklax": r"""^(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
                     (?P<book>(?!end)\d?{id})
                     (?:\s+{chap})?""",
     "afterbook": r"(?:\s+{chap})",       # after a book name matched by the environment
