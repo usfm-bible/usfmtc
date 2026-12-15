@@ -130,6 +130,7 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
     emit = kw.get('emitter', Emitter)(outf, escapes, notilde=kw.get('notilde', False))
     paraelements = ("chapter", "para", "row", "sidebar")
     cocc = None         # the occurrence (occ) of the current verses, None for the first
+    ch = None           # the running header (h) the last \\vid gave
     innote = None
     inchar = 0
     for (ev, el) in iterels(root, ("start", "end")):
@@ -183,7 +184,11 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
                 if 'vid' in el.attrib:
                     r = Ref(el.get("vid", ""))
                     occ = el.get("occ", None)       # a verse given again, e.g. in a flattened module
-                    if version < [3, 2] and (cref is None or forcevid or not _isnextref(cref, r, el) or occ != cocc):
+                    h = el.get("h", None)          # the book's running header, e.g. in a flattened module
+                    if version < [3, 2] and h is not None and h != ch:
+                        emit(f'\\vid|ref="{r}"' + (f' occ="{occ}"' if occ is not None else "") + f' h="{h}"\\*\n')
+                        ch = h
+                    elif version < [3, 2] and (cref is None or forcevid or not _isnextref(cref, r, el) or occ != cocc):
                         emit(f'\\vid|ref="{r}" occ="{occ}"\\*\n' if occ is not None else f"\\vid|{r}\\*\n")
                     cref = r.last
                     cocc = occ
@@ -228,6 +233,7 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
                     except (SyntaxError, ValueError):
                         cref = None
                     cocc = el.get("occ", None)
+                    ch = el.get("h", ch)
                 emit.tag(el, sep="")
                 isbare = mcats.get(s, "") != "milestone" and len(el.attrib) == 2 and el.get("x-bare", "false") == "true"
                 append_attribs(el, emit, attribmap=attribmap, excludes=excludes + ["x-bare"])

@@ -1152,17 +1152,26 @@ def test_reftext(tmp_path, s, res):
 def test_reftext_noproject():
     _raises(lambda: _mod().expand("$reftext(JON 1:1)"), "No project to take scripture from")
 
-def _mref(tmp_path, src):
-    """ Flattens src in the FRA project, returning the USFM, its root and the errors """
+def _mref(tmp_path, src, hlevel=None):
+    """ Flattens src in the FRA project, returning the USFM, its root and the errors.
+        hlevel is as for Module: these tests give no running headers unless asked. """
     projects = _projects(str(tmp_path))
     _project(str(tmp_path), "DOL", lang="en:::", booknames=False)
     with open(os.path.join(str(tmp_path), "DOL", "32JONDOL.usfm"), "w", encoding="utf-8") as outf:
         outf.write("\\id JON\n\\c 1\n\\p\n\\v 1 It cost $5 and $name.\n")
     projects.addProject("DOL", os.path.join(str(tmp_path), "DOL"))
     mod = Module(parseModule(src), project=projects.find("FRA"), projects=projects,
-                 variables={"name": "Fred"})
+                 variables={"name": "Fred"}, hlevel=hlevel)
     res = mod.flatten()
     return res.outUsfm(), res.getroot(), mod.errors
+
+def test_mref_h(tmp_path):
+    """ A passage's \\vid gives its book's name, from the project it comes from, as the running header """
+    res, root, errors = _mref(tmp_path, "\\id FRT\n\\mref|JON 1:13\\*\n\\mref|JON 1:16\\*\n", hlevel=1)
+    assert not errors
+    assert res.count("\\vid|") == res.count('h="Jonah"') == 2     # each \\mref's \\vid
+    res, root, errors = _mref(tmp_path / "long", "\\id FRT\n\\mref|JON 1:13\\*\n", hlevel=2)
+    assert 'h="' in res
 
 def _styles(root):
     return [e.get("style") for e in root.iter() if e.get("style")]

@@ -259,17 +259,22 @@ class Module:
     def __init__(self, doc, envs: Optional[Dict[str, Environment]] = None, lang: Optional[str] = None,
                  variables: Optional[Dict[str, Union[str, Dict[str, str]]]] = None,
                  project=None, projects=None, path: Optional[str] = None,
-                 ldmldir: Optional[str] = None, refreshldml: bool = False, ldmlfetch=None, **kw):
+                 ldmldir: Optional[str] = None, refreshldml: bool = False, ldmlfetch=None,
+                 hlevel: Optional[int] = 1, **kw):
         """ project is the Project (see ptsettings) the module is flattened in: it gives
             the default language and its book names, and the scripture for references
             without a product. projects (a Projects) finds the projects of products.
             path is the module's file, which \\minclude names are relative to.
+            hlevel is the level of book name (0 abbr, 1 short as in \\toc2, 2 long) that
+            each passage's \\vid gives as its running header (h), from the books of the
+            project the scripture comes from; None gives none.
             ldmldir holds the flattened LDML files for $ldml (default the user's
             cache), refreshldml says to fetch them again, with ldmlfetch (see
             ldml.getFlatLdml).
             Other keyword arguments are ignored, so that one bundle of options can
             be given to readFile and Module (see flattenModuleFile). """
         self.doc = doc
+        self.hlevel = hlevel
         self.envs = dict(envs or {})
         self.project = project
         self.projects = projects
@@ -1502,6 +1507,8 @@ class Module:
             if pvrs is not None:        # into the module's versification
                 self._reversify(sub, pr, pvrs)
             vidp = self._setocc(sub, pr)
+            if vidp is not None and self.hlevel is not None:
+                self._seth(vidp, project, pr.first.book, self.hlevel)
             if not res and vidp is not None:    # each \\mref starts its own context
                 self._forcevid(sub.getroot(), vidp)
             res.append(self._filterrefs(sub, conf))
@@ -1586,9 +1593,18 @@ class Module:
         """ Puts an explicit \\vid milestone before p, which starts an \\mref, in place
             of p's vid and occ, so that it is always written """
         attrs = {"style": "vid", "ref": p.attrib.pop("vid")}
-        if "occ" in p.attrib:
-            attrs["occ"] = p.attrib.pop("occ")
+        for k in ("occ", "h"):
+            if k in p.attrib:
+                attrs[k] = p.attrib.pop(k)
         root.insert(list(root).index(p), p.__class__("ms", attrs, parent=root))
+
+    @staticmethod
+    def _seth(p, project, book, level):
+        """ Gives the paragraph p with the passage's vid the running header (h) of
+            its book, as the project the scripture comes from names it at level """
+        name = project.refenv.localbook(book, level)
+        if name and name != book:
+            p.set("h", name)
 
     def _setocc(self, doc, r):
         """ Marks the passage's \\vid with occ="n" when it has verses the module has
