@@ -1453,9 +1453,13 @@ class Module:
     # \mrefconfig settings and their defaults. notes and milestones are sets of
     # markers to keep, or True for all of them. headings is False for none at the
     # start (before the scripture text), True for all, or the set of heading markers
-    # to keep throughout (none of them for "none")
+    # to keep throughout (none of them for "none"). missing is what a reference to
+    # a book, chapter or verse that is not in the project gives: an error, or
+    # nothing (ignore)
     _refsettings = {"intro": False, "headings": False, "chapters": True, "verses": True,
-                    "notes": set(), "milestones": set(), "autosubverse": False}
+                    "notes": set(), "milestones": set(), "autosubverse": False,
+                    "missing": "error"}
+    _missingvals = ("error", "ignore")
 
     @staticmethod
     def _mkrset(v: str):
@@ -1493,6 +1497,10 @@ class Module:
             v = self._attr(e, k)
             if k == "headings":
                 conf[k] = self._headingset(v)
+            elif k == "missing":
+                conf[k] = v.strip().lower() or "error"
+                if conf[k] not in self._missingvals:
+                    raise ModuleError(f"Bad \\mrefconfig missing={v!r}: one of {', '.join(self._missingvals)}")
             else:
                 conf[k] = self._mkrset(v) if isinstance(conf[k], set) else self._truth(v)
         self.refconfigs[name] = conf
@@ -1513,11 +1521,15 @@ class Module:
         last = None         # the project and book of the previous ref
         for r in self._refs(ref, self._env(self._attr(e, "lang").strip() or None)):
             project = self._project(r.first.product)
+            if conf["missing"] == "ignore" and project.books.getusx(r.first.book) is None:
+                continue
             doc, pr, pvrs = self._torefs(r, project)
             first = last != (project, r.first.book)     # the intro comes once per book
-            last = (project, r.first.book)
             sub = doc.getrefs(pr, addintro=conf["intro"] and first, titles=conf["intro"] and first,
-                              headers=True, chapters=conf["chapters"])
+                              headers=True, chapters=conf["chapters"], missing=conf["missing"])
+            if len(sub.getroot()) < 2:      # only the book: its start is not in the book
+                continue
+            last = (project, r.first.book)
             if conf["autosubverse"]:
                 self._subverses(sub, pr, e)
             if pvrs is not None:        # into the module's versification

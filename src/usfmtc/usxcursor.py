@@ -7,6 +7,10 @@ import xml.etree.ElementTree as et
 from typing import Optional
 import re
 
+class MissingRefError(ValueError):
+    """ A reference whose chapter or verse is not in the book """
+    pass
+
 @dataclass
 class ETCursor:
     el: et.Element
@@ -155,7 +159,7 @@ def _findcvel(ref, usx, atend=False, parindex=0):
                     break
         else:
             if not atend:
-                raise ValueError("Chapter reference {} out of range".format(ref))
+                raise MissingRefError("Chapter reference {} out of range".format(ref))
             else:
                 parindex = len(root)
     v = ref.verse
@@ -175,7 +179,7 @@ def _findcvel(ref, usx, atend=False, parindex=0):
             n = root[parindex]
             if n.tag == "chapter":
                 if not atend:
-                    raise ValueError("Reference verse {} out of range".format(ref))
+                    raise MissingRefError("Reference verse {} out of range".format(ref))
                 el = n
                 break
             el = _findel(n, "verse", {"number": lambda n:testverse(str(v), n, after=testafter)}, limits=("chapter",))
@@ -184,7 +188,7 @@ def _findcvel(ref, usx, atend=False, parindex=0):
             parindex += 1
         else:
             if not atend:
-                raise ValueError("Reference verse {} out of range".format(ref))
+                raise MissingRefError("Reference verse {} out of range".format(ref))
             else:
                 return None, 0
     elif parindex >= len(root):
@@ -337,6 +341,26 @@ class USXCursor(ETCursor):
         else:
             res = cls(el, " text", -1 if atend else 0)
         return res
+
+    @classmethod
+    def fromNextRef(cls, ref, usx):
+        """ A cursor at the first verse after ref, for a ref whose verse is not in
+            the book (as fromRef raises MissingRefError for), or None if there is none """
+        el, mrkri = _findcvel(ref, usx, atend=True)
+        if el is None:
+            return None
+        return cls(el, " text", 0)
+
+    def isafter(self, other, root):
+        """ Is this cursor at or after the end cursor other, so nothing lies between
+            them? An end cursor with no element is the end of the document. """
+        if other.el is None:
+            return False
+        if self.el is None:
+            return True
+        order = {id(e): i for i, e in enumerate(root.iter())}
+        a, b = order.get(id(self.el), -1), order.get(id(other.el), -1)
+        return a > b or (a == b and not other.istail())
 
     def copy_range(self, root, b, addintro=False, skiptest=None, titles=True, headers=True,
                                   chapters=True, vid=None, grammar=None, factory=None):

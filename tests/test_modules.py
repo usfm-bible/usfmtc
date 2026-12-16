@@ -1173,6 +1173,16 @@ def test_mref_h(tmp_path):
     res, root, errors = _mref(tmp_path / "long", "\\id FRT\n\\mref|JON 1:13\\*\n", hlevel=2)
     assert 'h="' in res
 
+def test_mref_missing(tmp_path):
+    """ With missing="ignore", the part of a reference list in a book, chapter or
+        verse the project does not have gives nothing, and the rest is still included """
+    res, root, errors = _mref(tmp_path, '\\id FRT\n\\mrefconfig|name="c" missing="ignore"\\*\n'
+                                        '\\mref|ref="MAT 1:1; JON 1:13; JON 9:1" config="c"\\*\n')
+    assert not errors
+    assert "MAT" not in res and "\\v 13" in res
+    with pytest.raises(ModuleError, match="missing"):
+        _mref(tmp_path / "bad", '\\id FRT\n\\mrefconfig|name="c" missing="skip"\\*\n')
+
 def _styles(root):
     return [e.get("style") for e in root.iter() if e.get("style")]
 

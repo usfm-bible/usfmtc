@@ -10,7 +10,7 @@ from usfmtc.validating.usfmgrammar import UsfmGrammarParser
 from usfmtc.usxmodel import addesids, cleanup, canonicalise, reversify, \
                             iterusx, iterusxref, \
                             regularise, clear_empties, addorncv
-from usfmtc.usxcursor import USXCursor
+from usfmtc.usxcursor import USXCursor, MissingRefError
 from usfmtc.usjproc import usxtousj, usjtousx
 from usfmtc.usfmparser import USFMParser, Grammar
 from usfmtc.usfmgenerate import usx2usfm
@@ -224,25 +224,49 @@ class USX:
         """ Returns root XML element """
         return self.xml
 
-    def _procrefs(self, *refs, skiptest=None):
+    _missingvals = ("error", "ignore")
+
+    def _procrefs(self, *refs, skiptest=None, missing="error"):
+        """ Yields the start and end cursors of each ref in this book. A ref to another
+            book is skipped. A ref whose start is not in the book raises MissingRefError,
+            or with missing="ignore" starts at the next verse there is, and is skipped
+            if that is beyond its end. An end that is not in the book stops at the last
+            verse before it. """
+        if missing not in self._missingvals:
+            raise ValueError(f"Bad missing={missing!r}: one of {', '.join(self._missingvals)}")
         for r in refs:
             if r.first.book is not None and r.first.book != self.book:
                 continue
-            start = USXCursor.fromRef(r.first, self, skiptest=skiptest)
+            moved = False
+            try:
+                start = USXCursor.fromRef(r.first, self, skiptest=skiptest)
+            except MissingRefError:
+                if missing != "ignore":
+                    raise
+                start = USXCursor.fromNextRef(r.first, self)
+                if start is None:
+                    continue
+                moved = True
             end = USXCursor.fromRef(r.last, self, atend=True, skiptest=skiptest)
+            if moved and start.isafter(end, self.getroot()):
+                continue                # nothing of the ref is in the book
             yield start, end, r
 
-    def getrefs(self, *refs, addintro=False, titles=True, skiptest=None, headers=True, chapters=True, vid=None):
+    def getrefs(self, *refs, addintro=False, titles=True, skiptest=None, headers=True, chapters=True, vid=None,
+                missing="error"):
         """ Returns a doc containing paragraphs of the contents of each reference.
             skiptest is a fn to test whether text in the marker does not cause
             a word break. addintro includes material before chapter 1, including titles.
             titles includes material up to the first introductory material. headers includes
             any section headers occurring immediately before a reference. chapters
-            says whether to include preceding chapter at the start of a range if v 1. """
+            says whether to include preceding chapter at the start of a range if v 1.
+            missing is what a ref whose start is not in the book gives: "error"
+            raises MissingRefError, "ignore" starts at the next verse there is, and
+            leaves the ref out if none of it is in the book. """
         root = self.getroot()
         res = root.__class__(root.tag, attrib=root.attrib)
         books = set()
-        for i, (start, end, r) in enumerate(self._procrefs(*refs, skiptest=skiptest)):
+        for i, (start, end, r) in enumerate(self._procrefs(*refs, skiptest=skiptest, missing=missing)):
             subdoc = start.copy_range(root, end, addintro=(addintro and r.first.book not in books),
                                       titles=titles and not i, headers=headers, vid=r.first,
                                       chapters=chapters, grammar=self.grammar)

@@ -2,7 +2,7 @@ import pytest
 from pytest import fail
 from usfmtc import readFile
 from usfmtc.usfmgenerate import usx2usfm
-from usfmtc.usxcursor import USXCursor
+from usfmtc.usxcursor import USXCursor, MissingRefError
 from usfmtc.reference import Ref, RefList, RefRange, BookNamesEnvironment
 import os, io
 import xml.etree.ElementTree as et
@@ -129,6 +129,23 @@ def test_getrefs():
     print(res.outUsx())
     if len(root) != 17 or root[5].get("vid", "") != "JON 1:3":
         fail(f"{len(root)=}")
+
+@pytest.mark.parametrize("ref, verses", [
+    ("JON 1:20", []),                       # chapter 1 has 17 verses
+    ("JON 1:20-2:2", ["1", "2"]),           # starts at the next verse there is (2:1)
+    ("JON 1:16-20", ["16", "17"]),          # ends at the last verse there is
+    ("JON 2:12-13", []),
+    ("JON 5:1", []),
+])
+def test_getrefs_missing(ref, verses):
+    """ With missing="ignore", a ref starts at the next verse in the book and ends
+        at the last one in it, and gives nothing if none of it is there """
+    res = jon_usfm.getrefs(*RefList(ref), missing="ignore")
+    assert [v.get("number") for v in res.getroot().iter("verse")] == verses
+
+def test_getrefs_missing_error():
+    with pytest.raises(MissingRefError):
+        jon_usfm.getrefs(*RefList("JON 1:20"))
 
 def test_textref1():
     r = Ref("JON 2:8!2-4")
