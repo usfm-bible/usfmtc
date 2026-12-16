@@ -1451,7 +1451,9 @@ class Module:
         return " ".join(t for t in res if t)
 
     # \mrefconfig settings and their defaults. notes and milestones are sets of
-    # markers to keep, or True for all of them
+    # markers to keep, or True for all of them. headings is False for none at the
+    # start (before the scripture text), True for all, or the set of heading markers
+    # to keep throughout (none of them for "none")
     _refsettings = {"intro": False, "headings": False, "chapters": True, "verses": True,
                     "notes": set(), "milestones": set(), "autosubverse": False}
 
@@ -1463,6 +1465,17 @@ class Module:
         if v.lower() == "true":
             return True
         if v.lower() == "false":
+            return set()
+        return set(v.split())
+
+    @staticmethod
+    def _headingset(v: str):
+        """ The headings setting: true or false, else the heading markers to keep, with
+            none for "none" """
+        v = v.strip()
+        if v.lower() in ("true", "false", ""):
+            return v.lower() == "true"
+        if v.lower() == "none":
             return set()
         return set(v.split())
 
@@ -1478,7 +1491,10 @@ class Module:
             if k not in conf:
                 raise ModuleError(f"Unknown \\mrefconfig setting {k}")
             v = self._attr(e, k)
-            conf[k] = self._mkrset(v) if isinstance(conf[k], set) else self._truth(v)
+            if k == "headings":
+                conf[k] = self._headingset(v)
+            else:
+                conf[k] = self._mkrset(v) if isinstance(conf[k], set) else self._truth(v)
         self.refconfigs[name] = conf
 
     @modulems("mref")
@@ -1640,22 +1656,51 @@ class Module:
             vidp.set("occ", str(occ))
         return vidp
 
+    @staticmethod
+    def _chaptervids(root):
+        """ Without its chapters, a passage needs a vid where each starts, on the
+            first paragraph with a verse after it, else the verse numbers that
+            follow would be taken as the previous chapter's. It has the passage's
+            occ. """
+        book = next((c.get("code") for c in root if c.tag == "book"), None)
+        occ = next((c.get("occ") for c in root if "occ" in c.attrib), None)
+        kids = list(root)
+        for i, c in enumerate(kids):
+            if c.tag != "chapter" or book is None:
+                continue
+            for p in kids[i+1:]:
+                v = next(p.iter("verse"), None) if p.tag == "para" else None
+                if p.tag == "chapter" or v is not None:
+                    if v is not None and "vid" not in p.attrib:
+                        p.set("vid", f"{book} {c.get('number')}:{v.get('number')}")
+                        if occ is not None:
+                            p.set("occ", occ)
+                    break
+
     def _filterrefs(self, doc, conf):
         """ The root of a document from getrefs, without what conf leaves out """
         root = doc.getroot()
+        if not conf["chapters"]:
+            self._chaptervids(root)
         for c in list(root):        # the book and its headers
             if c.tag == "book" or self._cat(doc, c) == "header":
                 root.remove(c)
             elif "vid" in c.attrib and not conf["verses"]:     # no verses to identify
                 del c.attrib["vid"]
                 c.attrib.pop("occ", None)
-        if not conf["headings"]:    # headings at the start, before the scripture text
+        hs = conf["headings"]
+        if hs is False:             # headings at the start, before the scripture text
             for c in list(root):
                 cat = self._cat(doc, c)
                 if cat == "sectionpara" and c.find(".//verse") is None:
                     root.remove(c)
                 elif c.tag != "chapter" and cat not in ("title", "introduction"):
                     break
+        elif hs is not True:        # only the heading markers listed, wherever they are
+            for c in list(root):
+                if self._cat(doc, c) == "sectionpara" and c.find(".//verse") is None \
+                        and c.get("style", "") not in hs:
+                    root.remove(c)
         def keep(mkrs, el):
             return mkrs is True or el.get("style", "") in mkrs
         for el in list(root.iter()):

@@ -107,10 +107,8 @@ def iterels(el, events):
 def _isnextref(cref, ref, e):
     if ref.chapter == cref.chapter:
         return ref.verse == cref.verse or ref.verse == cref.verse + 1
-    elif cref.chapter is None:
+    else:       # a new chapter needs a \c first, which sets cref.chapter
         return False
-    else:
-        return ref.chapter == cref.chapter + 1 and ref.verse == 1
 
 def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", forcevid=False, cref=None, book=None, **kw):
     if grammar is None:

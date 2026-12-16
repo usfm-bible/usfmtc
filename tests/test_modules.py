@@ -1205,6 +1205,12 @@ def test_mref(tmp_path):
     ('headings="true"', "JON 2:1", [r"\s1 Jonahʼs Prayer", r"\v 1"], []),
     ('intro="true"', "JON 1:1-2", [r"\mt1 Jonah", r"\v 1"], [r"\s1"]),
     ('intro="true" headings="true"', "JON 1:1-2", [r"\mt1 Jonah", r"\s1 Jonah Flees"], []),
+    # headings throughout: none, or only the markers listed
+    ('headings="none"', "JON 1:3-4", [r"\v 3", r"\v 4"], [r"\s1", r"\r "]),
+    ('headings="none"', "JON 1", [r"\v 1", r"\v 17"], [r"\s1", r"\r "]),
+    ('headings="s1"', "JON 1", [r"\s1 Jonah Flees", r"\s1 The Great Storm", r"\s1 Jonah Cast"], [r"\r "]),
+    ('headings="s1"', "JON 1:3-4", [r"\v 3", "\\s1 The Great Storm\n\\p"], [r"\r "]),
+    ('headings="r"', "JON 1", [r"\r (Nahum", r"\r (Acts"], [r"\s1"]),
     # the intro comes once per book
     ('intro="true"', "JON 1:1; 2:1", [r"\mt1 Jonah", r"\v 1 From inside"], [r"\mt1 Jonah\n\\p \v 1 From"]),
 ])
@@ -1253,6 +1259,20 @@ def test_mref_noautosubverse(tmp_path):
     res, root, errors = _mref(tmp_path, '\\id FRT\n\\p\n\\mref|ref="JON 2:3b-4"\\*\n')
     assert not errors
     assert r"\v 3 For You cast" in res and "all Your breakers" in res
+
+@pytest.mark.parametrize("src, has", [
+    # without its chapters, a passage has a \vid where each starts
+    ('\\mref|JON 1:16-2:1\\*', [r"\v 17 Now", "\\vid|JON 2:1\\*\n", r"\v 1 From"]),
+    ('\\mref|ref="JON 1:17; JON 2:1"\\*', ["\\vid|JON 2:1\\*\n"]),
+    # with the passage's occurrence
+    ('\\mref|JON 1:17\\*\n\\p\n\\mref|JON 1:17-2:1\\*', ['\\vid|ref="JON 2:1" occ="2"\\*\n']),
+])
+def test_mref_nochapters(tmp_path, src, has):
+    res, root, errors = _mref(tmp_path, f'\\id FRT\n\\mrefconfig|chapters="false"\\*\n\\p\n{src}\n')
+    assert not errors and r"\c" not in res
+    for h in has:
+        if h not in res:
+            fail(f"{h!r} not in {res}")
 
 def test_mref_default(tmp_path):
     """ \\mrefconfig with no name changes the default """
