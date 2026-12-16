@@ -38,7 +38,7 @@ def proc_start_ms(el, tag, pref, emit, ws, escapes, version):
         append_attribs(el, emit, init=True)
         emit(" {0}{1}{2}".format(el.get("number"), extra, ws))
 
-excludes = ["style", "status", "title", "caller", "number", "code", "version"]
+excludes = ["style", "status", "caller", "number", "code", "version"]
 
 def append_attribs(el, emit, attribmap={}, tag=None, nows=False, escapes="", init=False, excludes=excludes):
     s = el.get('style', el.tag)

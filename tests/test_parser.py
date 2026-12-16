@@ -362,6 +362,12 @@ def test_vid():
     if 'vid' not in f:
         fail(f"vid lost in round tripping:\n{f}")
 
+def test_title_attrib():
+    """ A title attribute, as \\zlistentry has, survives writing USFM """
+    doc = usfmtc.readFile('\\id GEN\n\\p Text\\zlistentry|type="Refs" title="Genesis 1:1" extra="Day"\\*\n',
+                          informat="usfm")
+    assert 'title="Genesis 1:1"' in doc.outUsfm()
+
 def test_preprocess():
     doc = usfmtc.readFile("\\id GEN\n\\p Hello X\n", informat="usfm", preprocess=lambda s: s.replace("X", "World"))
     assert "Hello World" in doc.outUsfm()
