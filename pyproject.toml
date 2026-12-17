@@ -58,3 +58,24 @@ universal = true
 usfmconv = "usfmtc.main:main"
 usfmmodule = "usfmtc.usfmmodule:main"
 urnc2rng = "usfmtc.rnc2rng:main"
+
+[tool.mypy]
+# Run from the repo root as: mypy   (or python3 -m mypy). Levels, each adding to the one before:
+#   default             checks only functions that have annotations
+#   check_untyped_defs  also checks the bodies of functions without them (set here)
+#   disallow_untyped_defs / disallow_incomplete_defs: every function must be annotated
+#   strict              all of the above and more (untyped calls, Any returns, re-exports...)
+# For a stricter run than set here, add flags: mypy --strict, or mypy --disallow-untyped-defs.
+# One file or package: mypy src/usfmtc/reference.py, or mypy -p usfmtc.validating
+check_untyped_defs = true
+ignore_missing_imports = true     # stub-less packages (lxml, rply) aren't reported
+mypy_path = "src"
+packages = ["usfmtc"]
+
+# A module that is fully typed can be held to it here (strict itself can't be set per module):
+# [[tool.mypy.overrides]]
+# module = ["usfmtc.reference"]
+# disallow_untyped_defs = true
+# disallow_incomplete_defs = true
+# disallow_untyped_calls = true
+# warn_return_any = true
