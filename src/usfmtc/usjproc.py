@@ -1,10 +1,11 @@
 
+from typing import Any, Callable, Optional
 from usfmtc.xmlutils import ParentElement
 
 SPEC_NAME="USJ"
 VERSION_NUM="3.1"
 
-def usxtousj(input_usx):
+def usxtousj(input_usx: Any) -> dict[str, Any]:
     '''The core function for the process.
     input: parsed XML element for the whole USX
     output: dict object as per the JSON schema'''
@@ -14,14 +15,14 @@ def usxtousj(input_usx):
         output_json['version'] = input_usx.get('version', VERSION_NUM)
     return output_json
 
-def convert_usx(input_usx_elmt):
+def convert_usx(input_usx_elmt: Any) -> tuple[dict[str, Any], str]:
     '''Accepts an XML object of USX and returns a Dict corresponding to it.
     Traverses the children, recursively'''
     key = input_usx_elmt.tag
     if key in ['row', 'cell']:
         key = "table:"+key
     text = None
-    out_obj = {}
+    out_obj: dict[str, Any] = {}
     action = "append"
     attribs = dict(input_usx_elmt.attrib)
     tag = None
@@ -60,7 +61,7 @@ def convert_usx(input_usx_elmt):
     # Now the USX samples in testsuite are not correct
     return out_obj, action
 
-def usjtousx(adict, elfactory=None):
+def usjtousx(adict: dict[str, Any], elfactory: Optional[Callable[..., Any]] = None) -> Any:
     if elfactory is None:
         elfactory = ParentElement       # Needed for adding esid_s. Or use lxml
     root = elfactory('usx')
@@ -76,7 +77,7 @@ def usjtousx(adict, elfactory=None):
             last_node = convert_usj(item, root, elfactory)
     return root
 
-def convert_usj(json_node, usx_head, elfactory):
+def convert_usj(json_node: dict[str, Any], usx_head: Any, elfactory: Callable[..., Any]) -> Any:
     ntype = json_node['type'].replace('table:', '')
     new_node = elfactory(ntype, parent=usx_head)
     usx_head.append(new_node)

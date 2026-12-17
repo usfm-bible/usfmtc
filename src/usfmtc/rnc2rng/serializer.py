@@ -9,6 +9,7 @@ from usfmtc.rnc2rng.parser import (
 )
 
 import html
+from typing import Any
 
 QUANTS = {SOME: 'oneOrMore', MAYBE: 'optional', ANY: 'zeroOrMore'}
 TYPELIB_NS = 'http://www.w3.org/2001/XMLSchema-datatypes'
@@ -103,7 +104,7 @@ class XMLSerializer(object):
                 if x.name == 'start':
                     self.write('<start%s%s>' % (attrib, attribs))
                 else:
-                    bits = x.name, attrib, attribs
+                    bits: tuple[Any, ...] = x.name, attrib, attribs
                     self.write('<define name="%s"%s%s>' % bits)
 
                 self.visit(x.value)

@@ -1,113 +1,125 @@
 
 import logging, time, re
+from typing import Any, Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 logger = logging.getLogger(__name__)
 
 class GlobalState:
-    def __init__(self, timeout=1e7):
-        self.defstack = []
-        self.cstack = []
-        self.lasterror = None
+    def __init__(self, timeout: float = 1e7) -> None:
+        self.defstack: list[str] = []
+        self.cstack: list[int] = []
+        self.lasterror: "NoParseError | None" = None
         self.time = time.time() + timeout
 
-    def __call__(self):
+    def __call__(self) -> Any:
         return self
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: Any) -> Any:
         raise NotImplementedError("Indexing not implemented")
+
+    if TYPE_CHECKING:   # captures are provided by text based subclasses (usfmparser.GlobalState)
+        def init(self, index: int, txt: str) -> None: ...
+        def release(self, index: int) -> None: ...
+        def capture(self, index: int, txt: Any) -> None: ...
+        def getcapture(self, index: int) -> Any: ...
 
 
 class State:
-    def __init__(self, gs, pos=0):
+    def __init__(self, gs: GlobalState, pos: int = 0) -> None:
         self.gs = gs
         self.pos = pos
 
-    def copy(self):
+    def copy(self) -> "Self":
         return self.__class__(self.gs, self.pos)
 
     # Assumes gs is string like somewhat
-    def __call__(self):
+    def __call__(self) -> Any:
         return self.gs[self.pos:]
 
-    def extend(self, offset):
+    def extend(self, offset: int) -> "Self":
         res = self.copy()
         res.pos = self.pos + offset
         return res
 
-    def atend(self):
+    def atend(self) -> bool:
         return len(self.gs()) - self.pos == 0
 
     # Definitely expects gs to 'be' a string
-    def getcontext(self):
-        s = self.gs()
+    def getcontext(self) -> str:
+        s: str = self.gs()
         end = s.find("\n", self.pos)
         if end == 0:
             end = s[self.pos + 1:].find("\n") + 1
         tok = s[self.pos:end] if end >= 0 else s[self.pos:]
         return tok
 
-    def debug(self, good, to, index, kwindex, rep, name, respos):
+    def debug(self, good: bool, to: str, index: int, kwindex: Any, rep: str, name: str, respos: Any) -> str:
         return '{}ing[{}/{}:{}.{}{}->{}] {} at {}->{} = "{}"...'.format("match" if good else "fail", self.defstack,
                     to, index, kwindex, "["+",".join(map(str, self.cstack))+"]", rep, name, self.pos, respos, self()[:10].replace("\n", "\\n"))
 
     @property
-    def lasterror(self):
+    def lasterror(self) -> "NoParseError | None":
         return self.gs.lasterror
 
     @lasterror.setter
-    def lasterror(self, val):
+    def lasterror(self, val: "NoParseError | None") -> None:
         self.gs.lasterror = val
 
     @property
-    def cstack(self):
+    def cstack(self) -> list[int]:
         return self.gs.cstack
 
     @property
-    def defstack(self):
+    def defstack(self) -> list[str]:
         return self.gs.defstack
 
 
 class PrintContext:
-    def __init__(self):
+    def __init__(self) -> None:
         self.indent = 0
 
-    def do_indent(self, indent=2):
+    def do_indent(self, indent: int = 2) -> None:
         self.indent += indent
 
-    def unindent(self, indent=2):
+    def unindent(self, indent: int = 2) -> None:
         self.indent = max(0, self.indent-indent)
 
-    def str(self, s, index=0):
+    def str(self, s: "Parser", index: int = 0) -> str:
         return s.asstr(context=self)
 
 class NoParseError(Exception):
-    def __init__(self, msg='', state=None):
+    def __init__(self, msg: str = '', state: State | None = None) -> None:
         self.msg = msg
         self.state = state
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.msg
 
 class Parser:
     debug = True #False
+    mc: bool        # set on children of an interleave Group, in Group.run
+    inref: str
 
-    def __init__(self, p, **kw):
+    def __init__(self, p: Any, **kw: Any) -> None:
         self.define(p)
-        self.properties = {}
+        self.properties: dict[str, Any] = {}
         p = kw.get('parent', None)
-        self.index = getattr(p, 'index') + 1 if p is not None else 0
-        self.to = kw.get('to', '')
+        self.index: int = getattr(p, 'index') + 1 if p is not None else 0
+        self.to: str = kw.get('to', '')
         if 'inref' in kw:
             self.inref = kw['inref']
 
-    def __str__(self):
+    def __str__(self) -> str:
         context = PrintContext()
         return context.str(self)
 
-    def define(self, p):
-        f = getattr(p, 'run', p)
+    def define(self, p: Any) -> None:
+        f: Callable[[State], tuple[Any, State]] = getattr(p, 'run', p)
         if self.debug:
-            def runfn(s, **kw):
+            def runfn(s: State, **kw: Any) -> tuple[Any, State]:
                 try:
                     res = f(s)
                     rese = None
@@ -120,28 +132,32 @@ class Parser:
                     raise TimeoutError()
                 if rese is not None:
                     raise(rese)
+                assert res is not None
                 return res
         else:
-            def runfn(s, **kw):
+            def runfn(s: State, **kw: Any) -> tuple[Any, State]:
                 if s.atend():
                     raise NoParseError("<EOF>", s)
                 return f(s)
         setattr(self, 'run', runfn)
 
-    def run(self, s):
+    def run(self, s: State, **kw: Any) -> tuple[Any, State]:
         """State -> (b, State)"""
         raise NotImplementedError('you must define() a parser')
 
-    def parse(self, s):
+    def parse(self, s: State) -> Any:
         """State -> b"""
         try:
             (tree, finals) = self.run(s)
         except NoParseError as e:
             if not s.atend():
+                assert e.state is not None
                 tok = e.state.getcontext()
                 raise NoParseError('%s: %s' % (e.msg, tok), e.state)
+            raise
         if not finals.atend():
             if finals.lasterror is not None:
+                assert finals.lasterror.state is not None
                 tok = finals.lasterror.state.getcontext()
                 raise NoParseError("{}: {}".format(finals.lasterror.msg, tok), finals.lasterror.state)
             else:
@@ -149,35 +165,36 @@ class Parser:
                 raise NoParseError("Incomplete match: {}".format(tok), finals)
         return tree
 
-    def asstr(self, **kw):
+    def asstr(self, context: PrintContext | None = None) -> str:
         return ""
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return ""
 
-    def merge(self, other, mode=None):
+    def merge(self, other: "Parser", mode: str | None = None) -> tuple["Parser", ...]:
         return (self, other)
 
-    def empty(self):
+    def empty(self) -> bool:
         return False
 
 
 class Group(Parser):
-    def __init__(self, *a, name="", mode="&", parent=None, result=None, capture=None, **kw):
+    def __init__(self, *a: Parser, name: str = "", mode: str = "&", parent: "Group | None" = None,
+                 result: Callable[[Any, "Group"], Any] | None = None, capture: int | None = None, **kw: Any) -> None:
         super().__init__(self, parent=parent, **kw)
         self.children = list(a)
         self.mode = mode
         self.result = result
         self.name = name + mode
         self.capture = capture
-        self.propmap = {}
+        self.propmap: dict[str, str] = {}
         if parent is not None:
             parent.append(self)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "Group[{}]{}".format(self.name, f"\u21D2{self.capture}" if self.capture else "")
 
-    def asstr(self, context=None):
+    def asstr(self, context: PrintContext | None = None) -> str:
         ext = re.sub(r"[|&]", "", self.mode) + (f"\u21D2{self.capture}" if self.capture else "")
         sep = self.mode if self.mode == "|" else " "
         res = []
@@ -193,13 +210,14 @@ class Group(Parser):
         elif len(self.children) == 1:
             return sep.join(res) + ext
         else:
+            assert context is not None     # str(x) with no context fails here
             context.unindent()
             return "( " + (sep+"\n"+(" "*indent)).join(res) + " )" + ext
 
-    def run(self, s):
+    def run(self, s: State, **kw: Any) -> tuple[Any, State]:
         done = False
         i = 0
-        res = []
+        res: list[list[Any]] = []
         cuts = s
         allfailed = True
         if self.mode == "|+":
@@ -209,7 +227,7 @@ class Group(Parser):
             s.gs.init(self.capture, "")
         s.cstack.append(0)
         while self._loop(i):
-            subres = []
+            subres: list[Any] = []
             nohit = True
             for j, c in enumerate(self.children):
                 if self.mode == "|+":
@@ -269,21 +287,21 @@ class Group(Parser):
         s.cstack.pop()
         return (self._returnRes(res, s), s)
 
-    def append(self, parser):
+    def append(self, parser: Parser) -> None:
         if len(self.children):
             lasts = self.children[-1].merge(parser, mode=self.mode)
             self.children = self.children[:-1] + list(lasts)
         else:
             self.children.append(parser)
 
-    def _loop(self, i):
+    def _loop(self, i: int) -> bool:
         if '*' in self.mode or '+' in self.mode:
             return True
         if i > 0:
             return False
         return True
 
-    def _returnRes(self, res, s):
+    def _returnRes(self, res: Any, s: State) -> Any:
         if isinstance(res, list) and not len(res):
             return None
         if not any(x in self.mode for x in '*+&'):
@@ -291,10 +309,10 @@ class Group(Parser):
                 res = res[0] if len(res) and not isinstance(res, str) else None
         return res
 
-    def empty(self):
+    def empty(self) -> bool:
         self.children = [x for x in self.children if not x.empty()]
         return len(self.children) == 0
 
-def Skip(**kw):
+def Skip(**kw: Any) -> Parser:
     return Parser(lambda s:(None, s), **kw)
 

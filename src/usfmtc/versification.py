@@ -1,15 +1,16 @@
 
 import re, os
+from typing import Optional
 from functools import reduce
 from usfmtc.utils import readsrc, get_trace
-from usfmtc.reference import RefRange
+from usfmtc.reference import Ref, RefRange
 import logging
 
 logger = logging.getLogger(__name__)
 
-versifications = {}
+versifications: dict[str, 'Versification'] = {}
 
-def cached_versification(fname):
+def cached_versification(fname: Optional[str]) -> Optional['Versification']:
     if fname is None:
         return None
     if fname not in versifications:
@@ -22,21 +23,21 @@ def cached_versification(fname):
 
 class Versification:
 
-    def __init__(self, fname=None):
-        self.toorg = {}         # mappings to org (canonical references)
-        self.fromorg = {}       # mappings from org
-        self.vnums = {}         # list of verse index to the start of each chapter keyed by book
-        self.segments = {}
-        self.exclusions = set()
-        self.name = None
+    def __init__(self, fname: Optional[str] = None) -> None:
+        self.toorg: dict[str, Ref | RefRange] = {}         # mappings to org (canonical references)
+        self.fromorg: dict[str, Ref | RefRange] = {}       # mappings from org
+        self.vnums: dict[str, list[int]] = {}         # list of verse index to the start of each chapter keyed by book
+        self.segments: dict[str, list[str]] = {}
+        self.exclusions: set[str] = set()
+        self.name: Optional[str] = None
         if fname is not None:
             self.readFile(fname)
 
-    def __getitem__(self, bk):
-        return self.vnums.get(bk, None)
+    def __getitem__(self, bk: Optional[str]) -> Optional[list[int]]:
+        return self.vnums.get(bk, None)  # type: ignore[arg-type]  # a None book is no key, so gives None
 
-    def readFile(self, fname):
-        from usfmtc.reference import Ref, books
+    def readFile(self, fname: str) -> None:
+        from usfmtc.reference import books
         logger.debug(f"versification readFile({fname})")
         srcdat = readsrc(fname)
         for li in srcdat.splitlines():
@@ -67,8 +68,8 @@ class Versification:
                 else:
                     lefts = self._makevlist(left)
                     rights = self._makevlist(right)
-                    for r in zip(lefts, rights):
-                        self._addMapping(*r)
+                    for lr in zip(lefts, rights):
+                        self._addMapping(*lr)
             elif l.startswith("-"):         # excluded verse
                 self.exclusions.add(l[1:].strip())
             elif l.startswith("*"):         # segment list
@@ -82,7 +83,7 @@ class Versification:
                 versesums = reduce(lambda a, x: (a[0] + [a[1]+x], a[1]+x), verses, ([0], 0))
                 self.vnums[b[0]] = versesums[0]
 
-    def _addOneMapping(self, mapping, left, right):
+    def _addOneMapping(self, mapping: dict[str, Ref | RefRange], left: Ref | RefRange, right: Ref | RefRange) -> None:
         if str(left) in mapping:
             r = mapping[str(left)]
             if isinstance(r, RefRange):
@@ -99,27 +100,27 @@ class Versification:
         else:
             mapping[str(left)] = right
 
-    def _addMapping(self, left, right):
+    def _addMapping(self, left: Ref | RefRange, right: Ref | RefRange) -> None:
         self._addOneMapping(self.toorg, left, right)
         self._addOneMapping(self.fromorg, right, left)
 
-    def _makevlist(self, rrange):
+    def _makevlist(self, rrange: Ref | RefRange) -> list[Ref]:
         if rrange.first.book != rrange.last.book or rrange.first.chapter != rrange.last.chapter:
             raise ValueError(f"incompatible range: {rrange}")
         res = []
+        assert rrange.first.verse is not None and rrange.last.verse is not None
         for i in range(rrange.first.verse, rrange.last.verse + 1):
             r = rrange.first.copy()
             r.verse = i
             res.append(r)
         return res
 
-    def remap(self, ref, other, reverse=False):
+    def remap(self, ref: Ref | RefRange, other: Optional['Versification'], reverse: bool = False) -> Ref | RefRange:
         ''' maps a reference from this mapping to org, or reverse if set '''
-        from usfmtc.reference import RefRange
         if isinstance(ref, RefRange):
             first = self.remap(ref.first, other, reverse=reverse)
             last = self.remap(ref.last, other, reverse=reverse)
-            return RefRange(first, last)
+            return RefRange(first, last)  # type: ignore[arg-type]  # either end may have mapped to a range
         toorg = self.fromorg if reverse else self.toorg
         fromorg = self.toorg if reverse else self.fromorg
         if other is not None:
@@ -137,7 +138,7 @@ class Versification:
         res.versification = self if other is None else other
         return res
 
-    def issame_map(self, other):
+    def issame_map(self, other: 'Versification') -> bool:
         if self.name is not None and other.name == self.name:
             return True
         if len(self.toorg) != len(other.toorg) or len(self.fromorg) != len(other.fromorg):

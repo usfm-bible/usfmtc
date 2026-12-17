@@ -3,9 +3,15 @@
 
 import os, re, logging
 import xml.etree.ElementTree as et
-from usfmtc.reference import allbooks, bookcodes, _bookslist, BookNamesEnvironment
+from typing import TYPE_CHECKING, Optional, TypeVar, overload
+from usfmtc.reference import allbooks, bookcodes, _bookslist, BookNamesEnvironment, Environment
+if TYPE_CHECKING:
+    from typing_extensions import Self
+    from usfmtc.versification import Versification
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 ptrefsepvals = {
     'booksep': 'BookSequenceSeparator',
@@ -32,16 +38,16 @@ class ParatextSettings:
 
     settingsfiles = ("Settings.xml", "ptxSettings.xml")
 
-    def __init__(self, prjdir):
-        self.dict = {}
-        self.ldml = None
+    def __init__(self, prjdir: str) -> None:
+        self.dict: dict[str, str] = {}
+        self.ldml: Optional[et.ElementTree] = None
         self.prjdir = prjdir
-        self.langid = None
-        self.bookmap = {}
-        self.refenv = None
+        self.langid: Optional[str] = None
+        self.bookmap: dict[str, str] = {}
+        self.refenv: Optional[Environment] = None
         self.parse()
 
-    def parse(self):
+    def parse(self) -> "Self":
         for a in self.settingsfiles:
             path = os.path.join(self.prjdir, a)
             if os.path.exists(path):
@@ -66,12 +72,12 @@ class ParatextSettings:
         self.set_versification()
         return self
 
-    def set_versification(self):
+    def set_versification(self) -> "Self":
         """ Sets vrsname to the name of the project's standard versification (e.g. eng),
             and versification to the file in the project to read, if there is one """
-        self.versification = None
-        self.vrsname = None
-        self._vrs = None
+        self.versification: Optional[str] = None
+        self.vrsname: Optional[str] = None
+        self._vrs: Optional["Versification"] = None
         v = self.get('Versification', "")
         if v.isdigit() and int(v) < len(_versifications):
             self.vrsname = _versifications[int(v)] or None
@@ -81,13 +87,13 @@ class ParatextSettings:
             self.versification = "custom.vrs"
         return self
 
-    def getVersification(self):
+    def getVersification(self) -> Optional["Versification"]:
         """ The project's versification: its standard versification (from the project
             or bundled with usfmtc) with any custom.vrs read on top. None if there is none. """
         if self._vrs is not None:
             return self._vrs
         from usfmtc.versification import Versification
-        files = []
+        files: list[str] = []
         if self.vrsname is not None:
             for d in (self.prjdir, os.path.dirname(__file__)):
                 path = os.path.join(d, self.vrsname+".vrs")
@@ -112,9 +118,11 @@ class ParatextSettings:
             self._vrs.readFile(f)
         return self._vrs
 
-    def read_ldml(self):
+    def read_ldml(self) -> None:
         """ Reads the project's <langid>.ldml. Subclasses extend this to pull more from it """
         self.ldml = None
+        if self.langid is None:     # parse() sets it first
+            return
         fname = os.path.join(self.prjdir, self.langid+".ldml")
         if os.path.exists(fname):
             try:
@@ -122,12 +130,12 @@ class ParatextSettings:
             except et.ParseError as e:
                 logger.error(f"Can't read {fname}: {e}")
 
-    def find_ldml(self, path):
+    def find_ldml(self, path: str) -> Optional[et.Element]:
         if self.ldml is None:
             return None
         return self.ldml.find(path)
 
-    def read_bookNames(self, fpath):
+    def read_bookNames(self, fpath: str) -> None:
         self.booknames = BookNamesEnvironment()
         self.hasLocalBookNames = False
         try:
@@ -137,11 +145,11 @@ class ParatextSettings:
             return
         self.hasLocalBookNames = True
 
-    def default_bookNames(self):
+    def default_bookNames(self) -> None:
         self.booknames = BookNamesEnvironment()
         self.hasLocalBookNames = False
 
-    def getRefEnvironment(self, booknames=None):
+    def getRefEnvironment(self, booknames: Optional[Environment] = None) -> Environment:
         """ The book names (these, else the project's) with the project's reference separators """
         if booknames is None and self.refenv:
             return self.refenv
@@ -155,16 +163,20 @@ class ParatextSettings:
             self.refenv = res
         return res
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: str) -> str:
         return self.dict[key]
 
-    def get(self, key, default=None):
+    @overload
+    def get(self, key: str) -> Optional[str]: ...
+    @overload
+    def get(self, key: str, default: _T) -> "str | _T": ...
+    def get(self, key: str, default: object = None) -> object:
         res = self.dict.get(key, default)
         if res is None:
             return default
         return res
 
-    def inferValues(self, forced=False):
+    def inferValues(self, forced: bool = False) -> None:
         """ Works out the book file naming from the files, if the settings don't give it """
         if forced or 'FileNameBookNameForm' not in self.dict and os.path.exists(self.prjdir):
             sfmfiles = [x for x in os.listdir(self.prjdir) if x.lower().endswith("sfm")]
@@ -201,18 +213,18 @@ class ParatextSettings:
             self.calcbookspresent(inferred=forced)
         self.set_versification()
 
-    def _bookfmt(self):
+    def _bookfmt(self) -> str:
         fbkfm = self.get('FileNameBookNameForm', "")
         return self.get('FileNamePrePart', "") + \
                fbkfm.replace("MAT", "{bkid}").replace("41", "{bkcode}") + \
                self.get('FileNamePostPart', "")
 
-    def calcbookspresent(self, inferred=False, forced=False):
+    def calcbookspresent(self, inferred: bool = False, forced: bool = False) -> None:
         self.bookmap = {}
-        booksfound = set()
+        booksfound: set[str] = set()
         bookspresent = [0] * _bookspresentlen
 
-        def addbook(bk, fname):
+        def addbook(bk: str, fname: str) -> None:
             self.bookmap[bk] = fname
             booksfound.add(fname)
             i = _ptbooknums.get(bk, 0) - 1
@@ -239,22 +251,23 @@ class ParatextSettings:
                     addbook(m.group(1).upper(), f)
         self.dict['BooksPresent'] = "".join(str(x) for x in bookspresent)
 
-    def getBookFilename(self, bk):
+    def getBookFilename(self, bk: str) -> str:
         if bk in self.bookmap:
             return self.bookmap[bk]
         return self._bookfmt().format(bkid=bk, bkcode=bookcodes.get(bk, "00"))
 
-    def getBookPath(self, bk):
+    def getBookPath(self, bk: str) -> Optional[str]:
         """ The path to the book's file, or None if it isn't there """
         path = os.path.join(self.prjdir, self.getBookFilename(bk))
         return path if os.path.exists(path) else None
 
-    def getABook(self, bk=None):
+    def getABook(self, bk: Optional[str] = None) -> Optional[str]:
         """ The first book present after bk """
         try:
-            start = allbooks.index(bk) + 1
+            start = allbooks.index(bk) + 1    # type: ignore[arg-type]  # None raises ValueError, caught
         except ValueError:
             start = 0
         for b in allbooks[start:]:
             if self.getBookPath(b) is not None:
                 return b
+        return None

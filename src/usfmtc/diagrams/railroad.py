@@ -2,6 +2,7 @@
 from __future__ import division, unicode_literals
 import sys
 import math as Math
+from typing import Any
 
 if sys.version_info >= (3, ):
     unicode = str
@@ -193,7 +194,7 @@ class Path(DiagramItem):
         return self
 
 
-    def format(self):
+    def format(self, x=None, y=None, width=None):
         self.attrs['d'] += ' h .5'
         return self
 
@@ -482,7 +483,7 @@ class OptionalSequence(DiagramMultiContainer):
                 self.width += AR + max(itemWidth, AR)
             else:
                 self.width += AR*2 + max(itemWidth, AR) + AR
-        if self.inlines:
+        if self.inline:
             self.width += AR * 2
         addDebug(self)
 
@@ -516,12 +517,12 @@ class OptionalSequence(DiagramMultiContainer):
                     DiagramItem('path', attrs={
                         "d": "M {x} {y} h -26 a 4 4 0 0 0 -4 4 v 12 a 4 4 0 0 0 4 4 h 26 z".format(x=x+30, y=y-10),
                         "class": "diagram-text"
-                        }).addTo(text)
+                        }).addTo(self)
                     DiagramItem('text', text="?", attrs={
                         "x": x + 15,
                         "y": y + 4,
                         "class": "diagram-text"
-                        }).addTo(text)
+                        }).addTo(self)
 
                 # Straight line
                 (Path(x, y)
@@ -587,7 +588,7 @@ class AlternatingSequence(DiagramMultiContainer):
         if len(items) == 2:
             return super(AlternatingSequence, cls).__new__(cls)
         else:
-            raise Exception("AlternatingSequence takes exactly two arguments got " + len(items))
+            raise Exception("AlternatingSequence takes exactly two arguments got " + str(len(items)))
 
     def __init__(self, *items):
         DiagramMultiContainer.__init__(self, 'g', items)
@@ -1083,6 +1084,7 @@ class Group(DiagramItem):
     def __init__(self, item, label):
         DiagramItem.__init__(self, 'g')
         self.item = wrapString(item)
+        self.label: Any     # a DiagramItem, which sets its own sizes, or None
         if isinstance(label, DiagramItem):
             self.label = label
         elif label:

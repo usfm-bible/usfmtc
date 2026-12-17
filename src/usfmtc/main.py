@@ -11,12 +11,19 @@
 """ usfmconv: converts between USFM, USX and USJ """
 
 import os
+from typing import Any, Callable, Optional, TextIO, TYPE_CHECKING
 from usfmtc.usfm import readFile, usfmGrammar, _grammarDoc, filetypes
 from usfmtc.validating.rngparser import NoParseError
 from usfmtc.reference import RefList
 from usfmtc.versification import cached_versification
 
-def main(hookcli=None, hookusx=None, argv=None):
+if TYPE_CHECKING:
+    import argparse
+    from usfmtc.versification import Versification
+
+def main(hookcli: Optional[Callable[["argparse.ArgumentParser"], Any]] = None,
+         hookusx: Optional[Callable[[Any, "argparse.Namespace"], Any]] = None,
+         argv: Optional[list[str]] = None) -> None:
 
     import argparse, logging, sys
     from glob import glob
@@ -51,12 +58,13 @@ def main(hookcli=None, hookusx=None, argv=None):
     args = parser.parse_args(argv)
 
     if args.logging:
+        loglevel: Optional[int]
         try:
             loglevel = int(args.logging)
         except ValueError:
             loglevel = getattr(logging, args.logging.upper(), None)
         if isinstance(loglevel, int):
-            parms = {'level':  loglevel, 'datefmt': '%d/%b/%Y %H:%M:%S',
+            parms: dict[str, Any] = {'level':  loglevel, 'datefmt': '%d/%b/%Y %H:%M:%S',
                      'format': '%(asctime)s.%(msecs)03d %(levelname)s:%(module)s(%(lineno)d) %(message)s'}
             logfh = open("usfmconv.log", "w", encoding="utf-8")
             parms.update(stream=logfh, filemode="w") #, encoding="utf-8")
@@ -68,7 +76,7 @@ def main(hookcli=None, hookusx=None, argv=None):
     else:
         log = None
 
-    def doerror(msg, doexit=True):
+    def doerror(msg: str, doexit: bool = True) -> None:
         if log:
             log.error(msg)
         if not args.quiet:
@@ -76,13 +84,14 @@ def main(hookcli=None, hookusx=None, argv=None):
         if doexit:
             sys.exit(1)
 
-    fileexts = {"usx": ".xml", "usfm": ".usfm", "usj": ".json"}
+    fileexts: dict[Optional[str], str] = {"usx": ".xml", "usfm": ".usfm", "usj": ".json"}
 
-    def _makeoutfile(infile, oformat):
+    def _makeoutfile(infile: str, oformat: Optional[str]) -> Optional[str]:
         outext = fileexts.get(oformat, None)
         inroot, ext = os.path.splitext(infile)
         return inroot + outext if outext else None
 
+    infiles: list[str]
     if args.infile == ["-"]:
         infiles = args.infile
     else:
@@ -107,14 +116,14 @@ def main(hookcli=None, hookusx=None, argv=None):
         if args.validate and args.grammar is None:
             doerror(f"A validating parser generator requires a --grammar RNG file")
             return
-        if args.informat.startswith("usfm"):
+        if args.informat and args.informat.startswith("usfm"):
             args.extfiles.append(os.path.join(os.path.dirname(infiles[0]), "markers.ext"))
             exts = [x for x in args.extfiles if os.path.exists(x)]
             ingrammar = usfmGrammar(args.grammar, altparser=args.validate, extensions=exts)
         if args.outformat and args.outformat.startswith("usfm"):
             outgrammar = _grammarDoc(args.grammar)
 
-    def _getvrs(v):
+    def _getvrs(v: Optional[str]) -> Optional["Versification"]:
         if v is None:
             return None
         res = cached_versification(v)
@@ -129,7 +138,10 @@ def main(hookcli=None, hookusx=None, argv=None):
     if len(args.refs):
         reflist = sum((RefList(r) for r in args.refs), [])
 
+    infile: str | TextIO
+    outfile: str | TextIO | None
     for infile in infiles:
+        assert isinstance(infile, str)  # for mypy: only becomes stdin below
         outfile = None
         if args.outfile is None:
             outfile = _makeoutfile(infile, args.outformat)
@@ -137,6 +149,7 @@ def main(hookcli=None, hookusx=None, argv=None):
             outf = _makeoutfile(infile, args.outformat) if args.outformat else infile
             if outf is None:
                 doerror(f"invalid output format {args.outformat} in {args.outfile}")
+            assert outf is not None     # doerror() exits
             outfile = os.path.join(args.outfile, os.path.basename(outf))
         elif len(infiles) == 1:
             outfile = args.outfile
@@ -157,8 +170,9 @@ def main(hookcli=None, hookusx=None, argv=None):
         except SyntaxError as e:
             doerror(f"{e}", False)
 
-        if len(infiles) == 1 and usxdoc is None:
-            doerror(f"Unable to read in {args.infile}")
+        if usxdoc is None:
+            doerror(f"Unable to read in {infile}", len(infiles) == 1)
+            continue
 
         if usxdoc.errors is not None and len(usxdoc.errors):
             for m, p, r in usxdoc.errors:

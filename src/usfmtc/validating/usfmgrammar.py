@@ -3,6 +3,11 @@
 import re
 import logging
 import xml.etree as et
+from typing import Any, TYPE_CHECKING, overload
+
+if TYPE_CHECKING:
+    from usfmtc.validating.usfmparser import UsfmParserBackend
+    from usfmtc.validating.rngparser import Group
 
 logger = logging.getLogger(__name__)
 
@@ -10,9 +15,10 @@ usfmns = "{http://usfm.bible/parse/2023}"
 relaxns = "{http://relaxng.org/ns/structure/1.0}"
 
 class AttribElement:
-    def __init__(self, tag, attrib):
+    def __init__(self, tag: str, attrib: dict[str, str], default: str | None = None) -> None:
         self.tag = tag
         self.attrib = attrib
+        self.default = default
 
 
 class UsfmGrammarParser:
@@ -23,23 +29,29 @@ class UsfmGrammarParser:
         '*': 'append_star',
     }
 
-    def __init__(self, doc, backend, flattenre=True, hrefprefix=""):
-        self.aliases = {}
+    start: Any
+    flattens: set[str]
+    flattenall: bool
+    curr: "Group"
+    attribnodes: list[Any]
+
+    def __init__(self, doc: Any, backend: "UsfmParserBackend", flattenre: bool = True, hrefprefix: str = "") -> None:
+        self.aliases: dict[str, AttribElement] = {}
         self.back = backend
         self.doc = doc
         self.flattenre = flattenre
         self.hrefprefix = hrefprefix or ""
-        self.defines = {}
-        self.vars = {}
+        self.defines: dict[str, "Group"] = {}
+        self.vars: dict[str, str] = {}
         self.parse()
         self.idcount = 1
-        self.groups = []
-        self.ids = {}
-        self.groupings = []
-        self.elementlist = []
-        self.nodes = []
+        self.groups: list[str] = []
+        self.ids: dict[tuple[str, str], int] = {}
+        self.groupings: list[int] = []
+        self.elementlist: list["Group"] = []
+        self.nodes: list[Any] = []
 
-    def parseRef(self, name, flattens=set(), flattenall=True):
+    def parseRef(self, name: str, flattens: set[str] = set(), flattenall: bool = True) -> "Group | None":
         self.flattens = flattens
         self.flattenall = flattenall
         if flattenall:
@@ -57,13 +69,13 @@ class UsfmGrammarParser:
         self.groups.pop()
         return res
 
-    def get_ref(self, name):
+    def get_ref(self, name: str) -> Any:
         res = self.doc.find('.//{}define[@name="{}"]'.format(relaxns, name))
         if res is None:
             raise IndexError(f"{name} not in grammar")
         return res
 
-    def parse(self):
+    def parse(self) -> None:
         for e in self.doc.getroot():
             if e.tag == usfmns+"alias":
                 self.alias(e, None)
@@ -72,22 +84,27 @@ class UsfmGrammarParser:
             elif e.tag == relaxns+"start":
                 self.start = e
 
-    def expandvars(self, s):
+    @overload
+    def expandvars(self, s: str) -> str: ...
+    @overload
+    def expandvars(self, s: None) -> None: ...
+    def expandvars(self, s: str | None) -> str | None:
         if not self.flattenre:
             return s
         if s is None:
             return None
         return re.sub(r"\$\{(.*?)\}", lambda m:self.expandvars(self.vars.get(m.group(1), "'"+m.group(1)+"'")[1:-1]), s)
 
-    def getorder(self, e):
+    def getorder(self, e: Any) -> int:
         if f'{usfmns}order' not in e.attrib and \
-                e.tag in (f'{relaxns}optional', '{relaxns}oneOrMore', '{relaxns}zeroOrMore', '{relaxns}group') and \
+                e.tag in (f'{relaxns}optional', f'{relaxns}oneOrMore', f'{relaxns}zeroOrMore', f'{relaxns}group') and \
                 len(e) == 1 and e[0].tag == f"{relaxns}group" and f'{usfmns}order' in e[0].attrib:
             return int(e[0].get(f'{usfmns}order', 0))
         else:
             return int(e.get(f'{usfmns}order', 0) or 0)
 
-    def proc_children(self, e, res, skip=True, start=0, parent=None, index=0, **kw):
+    def proc_children(self, e: Any, res: "Group", skip: bool = True, start: int = 0, parent: Any = None, index: int = 0,
+                      **kw: Any) -> "Group":
         for i, c in enumerate(sorted(e, key=lambda x:self.getorder(x))):
             if i < start or not isinstance(c.tag, str):
                 continue
@@ -116,15 +133,15 @@ class UsfmGrammarParser:
                 res.propmap.update(getattr(c, 'propmap', {}))
         return res
 
-    def push_element(self, val):
+    def push_element(self, val: Any) -> None:
         self.nodes.append(val)
 
-    def pop_element(self):
+    def pop_element(self) -> Any:
         return self.nodes.pop()
 
 # ---- Tag methods ---
 
-    def alias(self, e, res, **kw):
+    def alias(self, e: Any, res: "Group | None", **kw: Any) -> "Group | None":
         n = e.get('name', None)
         if n is None:
             return res
@@ -137,7 +154,7 @@ class UsfmGrammarParser:
         self.aliases[n] = a
         return res
 
-    def terminal(self, e, res, **kw):
+    def terminal(self, e: Any, res: "Group | None", **kw: Any) -> "Group | None":
         n = e.get('name', None)
         v = e.get('value', None)
         val = self.expandvars(v)
@@ -145,10 +162,11 @@ class UsfmGrammarParser:
             return res
         self.vars[n] = val
         self.back.add_terminal(n, val, res)
+        return None
 
-    def attribute(self, e, res, **kw):
+    def attribute(self, e: Any, res: "Group", **kw: Any) -> "Group":
         name = e.findtext(f"./{relaxns}name") or "*"
-        parms = {}
+        parms: dict[str, Any] = {}
         nover = e.get(f'{usfmns}fallback-from', None)
         if nover is not None:
             parms['fallback-from'] = nover
@@ -160,7 +178,7 @@ class UsfmGrammarParser:
         self.groupings.pop()
         return res
 
-    def element(self, e, res, **kw):
+    def element(self, e: Any, res: "Group", **kw: Any) -> "Group":
         name = e.findtext(f"./{relaxns}name")
         res = self.back.elem_start(self, e, res, name)
         g = int(e.get(f"{usfmns}grouping", 0))
@@ -172,7 +190,7 @@ class UsfmGrammarParser:
         self.groupings.pop()
         return res
 
-    def match(self, e, res, **kw):
+    def match(self, e: Any, res: "Group", **kw: Any) -> "Group | None":
         attrib = e.get('{usfmns}attrib', None)
         if attrib is not None:
             print(f"{attrib=}")
@@ -218,7 +236,7 @@ class UsfmGrammarParser:
             res = self.back.attrib_end(self, e, res)
         return res if cont else None
 
-    def matchpair(self, e, res, **kw):
+    def matchpair(self, e: Any, res: "Group", **kw: Any) -> "Group":
         fb = self.expandvars(e.get('fallback', None))
         if fb is not None:
             res = self.back.append_or(res)
@@ -230,11 +248,11 @@ class UsfmGrammarParser:
                 res = self.back.match(v, res, dump=a not in ('first', 'second'))
         return res
 
-    def optional(self, e, res, **kw):
+    def optional(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_opt(res)
         return self.proc_children(e, res, **kw)
 
-    def group(self, e, res, **kw):
+    def group(self, e: Any, res: "Group", **kw: Any) -> "Group":
         alt = e.get(f'{usfmns}alt', None)
         if alt is not None:
             res = self.back.append_or(res)
@@ -244,24 +262,24 @@ class UsfmGrammarParser:
             self.ref(None, ores, name=alt, **kw)
         return self.proc_children(e, res, **kw)
 
-    def choice(self, e, res, **kw):
+    def choice(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_or(res, groupby=self.groupings[-1] if len(self.groupings) else 0)
         return self.proc_children(e, res, **kw)
 
-    def oneOrMore(self, e, res, **kw):
+    def oneOrMore(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_plus(res)
         return self.proc_children(e, res, **kw)
 
-    def zeroOrMore(self, e, res, **kw):
+    def zeroOrMore(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_star(res)
         return self.proc_children(e, res, **kw)
 
-    def interleave(self, e, res, **kw):
+    def interleave(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_interleave(res)
         return self.proc_children(e, res, **kw)
 
-    def value(self, e, res, **kw):
-        ekw = {}
+    def value(self, e: Any, res: "Group", **kw: Any) -> "Group":
+        ekw: dict[str, Any] = {}
         pv = e.get(f'{usfmns}propval', None)
         if pv is not None:
             pe = self.elementlist[-1]
@@ -272,7 +290,7 @@ class UsfmGrammarParser:
             ekw['href'] = self.hrefprefix + pl.format(e.text)
         return self.back.match('"'+e.text+'"', res, **ekw)
 
-    def ref(self, e, res, **kw):
+    def ref(self, e: Any, res: "Group", **kw: Any) -> "Group":
         if e is None and 'name' in kw:
             n = kw['name']
             del kw['name']
@@ -304,7 +322,7 @@ class UsfmGrammarParser:
             self.elementlist[-1].propmap.update(self.defines[n].propmap)
         return self.back.ref(n, res, **kw)
 
-    def data(self, e, res, **kw):
+    def data(self, e: Any, res: "Group", **kw: Any) -> "Group":
         t = e.get('type', None)
         if t == 'string':
             usfmp = e.find(f'./{usfmns}pattern')
@@ -324,29 +342,38 @@ class UsfmGrammarParser:
             res = self.back.match('BOOL', res)
         return res
 
-    def properties(self, e, res, **kw):
+    def properties(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res.properties.update(e.attrib)
         return res
 
-    def text(self, e, res, **kw):
+    def text(self, e: Any, res: "Group", **kw: Any) -> "Group":
         return self.proc_children(e, res, **kw)
 
 class XmlGrammarParser:
-    def __init__(self, doc, backend, flattenre=True):
+    flattens: set[str]
+    flattenall: bool
+    curr: "Group"
+
+    def __init__(self, doc: Any, backend: "UsfmParserBackend", flattenre: bool = True) -> None:
         self.flattenre = flattenre
         self.doc = doc
         self.back = backend
-        self.groupings = []
-        self.elements = {}
+        self.groupings: list[int] = []
+        self.elements: dict[str, "Group"] = {}
+        self.vars: dict[str, str] = {}     # ${name} values, as quoted strings
 
-    def expandvars(self, s):
+    @overload
+    def expandvars(self, s: str) -> str: ...
+    @overload
+    def expandvars(self, s: None) -> None: ...
+    def expandvars(self, s: str | None) -> str | None:
         if not self.flattenre:
             return s
         if s is None:
             return None
         return re.sub(r"\$\{(.*?)\}", lambda m:self.vars.get(m.group(1), "'"+m.group(1)+"'")[1:-1], s)
 
-    def parseRef(self, name, flattens=set(), flattenall=True):
+    def parseRef(self, name: str, flattens: set[str] = set(), flattenall: bool = True) -> "Group | None":
         self.flattens = flattens
         self.flattenall = flattenall
         e = self.get_ref(name)
@@ -358,13 +385,13 @@ class XmlGrammarParser:
         res = self.proc_children(e, self.curr)
         return res
 
-    def get_ref(self, name):
+    def get_ref(self, name: str) -> Any:
         return self.doc.find(f'.//{relaxns}define[@name="{name}"]')
 
-    def parse(self):
+    def parse(self) -> None:
         pass
 
-    def proc_children(self, e, res):
+    def proc_children(self, e: Any, res: "Group") -> "Group":
         for c in e:
             t = re.sub(r"^\{.*\}", "", c.tag)
             fn = getattr(self, t, None)
@@ -373,7 +400,7 @@ class XmlGrammarParser:
                     break
         return res
 
-    def attribute(self, e, res, **kw):
+    def attribute(self, e: Any, res: "Group", **kw: Any) -> "Group":
         name = e.findtext(f"./{relaxns}name") or "*"
         res = self.back.attrib_start(self, e, res, name)
         g = int(e.get(f"{usfmns}grouping", 0))
@@ -383,7 +410,7 @@ class XmlGrammarParser:
         res = self.back.attrib_end(self, e, res)
         return res
 
-    def element(self, e, res, **kw):
+    def element(self, e: Any, res: "Group", **kw: Any) -> "Group":
         name = e.findtext(f"./{relaxns}name")
         if name in self.elements:
             res = self.elements[name]
@@ -397,34 +424,34 @@ class XmlGrammarParser:
         res = self.back.elem_end(self, e, res)
         return res
 
-    def optional(self, e, res, **kw):
+    def optional(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_opt(res)
         return self.proc_children(e, res)
 
-    def group(self, e, res, **kw):
+    def group(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_seq(res, forced=e.get(f"{usfmns}seq", "false") in ("true", "1"))
         return self.proc_children(e, res)
         
-    def choice(self, e, res, **kw):
+    def choice(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_or(res, groupby=self.groupings[-1] if len(self.groupings) else 0)
         return self.proc_children(e, res)
 
-    def oneOrMore(self, e, res, **kw):
+    def oneOrMore(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_plus(res)
         return self.proc_children(e, res)
 
-    def zeroOrMore(self, e, res, **kw):
+    def zeroOrMore(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_star(res)
         return self.proc_children(e, res)
 
-    def interleave(self, e, res, **kw):
+    def interleave(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res = self.back.append_interleave(res)
         return self.proc_children(e, res)
 
-    def value(self, e, res, **kw):
+    def value(self, e: Any, res: "Group", **kw: Any) -> "Group":
         return self.back.match('"'+e.text+'"', res)
 
-    def ref(self, e, res, **kw):
+    def ref(self, e: Any, res: "Group", **kw: Any) -> "Group":
         n = e.get('name', None)
         if n is None:
             return res
@@ -436,7 +463,7 @@ class XmlGrammarParser:
         else:
             return self.back.ref(n, res)
 
-    def data(self, e, res, **kw):
+    def data(self, e: Any, res: "Group", **kw: Any) -> "Group":
         t = e.get('type', None)
         if t == 'string':
             usfmp = e.find(f'./{usfmns}pattern')
@@ -454,15 +481,15 @@ class XmlGrammarParser:
             res = self.back.match('BOOL', res)
         return res
 
-    def text(self, e, res, **kw):
+    def text(self, e: Any, res: "Group", **kw: Any) -> "Group":
         if e.tag.startswith(usfmns):
             return res
         return self.back.match("TEXT", res)
 
-    def empty(self, e, res, **kw):
+    def empty(self, e: Any, res: "Group", **kw: Any) -> "Group":
         return self.back.match("EMPTY", res)
 
-    def properties(self, e, res, **kw):
+    def properties(self, e: Any, res: "Group", **kw: Any) -> "Group":
         res.properties.update(e.attrib)
         return res
 

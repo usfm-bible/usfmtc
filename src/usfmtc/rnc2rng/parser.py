@@ -3,6 +3,7 @@ from urllib.request import urlopen
 from urllib.parse import urljoin, urlparse
 
 import rply, sys, os, html
+from rply.errors import ParserGeneratorError
 
 KEYWORDS = set([
     'attribute', 'datatypes', 'default', 'div', 'element', 'empty', 'external',
@@ -12,7 +13,7 @@ KEYWORDS = set([
 
 NCNAME = r'[A-Za-z_][\w.-]*'
 
-class DebugParserGenerator(rply.ParserGenerator):
+class DebugParserGenerator(rply.ParserGenerator):  # type: ignore[misc]  # rply has no types
     def production(self, rule, precedence=None):
         parts = rule.split()
         production_name = parts[0]
@@ -114,8 +115,11 @@ NODE_TYPES = [
     'ROOT', 'SEQ', 'SOME', 'TEXT',
 ]
 
-for _node_type in NODE_TYPES:
-    globals()[_node_type] = _node_type
+# each node type is its own name, written out so that type checkers see them
+(ANNO_ATTR, ANNOTATION, ANY, ASSIGN, ATTR, CHOICE, DATATAG, DATATYPES, DEFAULT_NS,
+ DEFINE, DIV, DOCUMENTATION, ELEM, EMPTY, EXCEPT, GRAMMAR, GROUP, INTERLEAVE, LIST,
+ LITERAL, MAYBE, MIXED, NAME, NOT_ALLOWED, NS, PARAM, PARENT, REF, ROOT, SEQ, SOME,
+ TEXT) = NODE_TYPES
 
 @pg.production('start : preamble top-level-body')
 def start(s, p):
@@ -397,19 +401,19 @@ def particle_interleave_single(s, p):
     return Node('INTERLEAVE', None, [p[0], p[2]])
 
 @pg.production('particle : annotated-primary QMARK RSHIFT annotation-element')
-def particle_maybe(s, p):
+def particle_maybe_annotated(s, p):
     return Node('SEQ', None, [Node('MAYBE', None, [p[0]]), p[3]])
 
 @pg.production('particle : annotated-primary STAR RSHIFT annotation-element')
-def particle_any(s, p):
+def particle_any_annotated(s, p):
     return Node('SEQ', None, [Node('ANY', None, [p[0]]), p[3]])
 
 @pg.production('particle : annotated-primary PLUS RSHIFT annotation-element')
-def particle_some(s, p):
+def particle_some_annotated(s, p):
     return Node('SEQ', None, [Node('SOME', None, [p[0]]), p[3]])
 
 @pg.production('particle : annotated-primary RSHIFT annotation-element')
-def particle_primary(s, p):
+def particle_primary_annotated(s, p):
     return Node('SEQ', None, [p[0]] + [p[2]])
 
 @pg.production('particle : annotated-primary QMARK')

@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 
-from typing import Optional, List, Tuple
+from typing import Any, Callable, cast, Iterator, Optional, List, Sequence, Tuple, Union, TYPE_CHECKING
 from dataclasses import dataclass
 import re, json, os
 from functools import reduce
 from collections import UserList
+
+if TYPE_CHECKING:
+    import builtins     # str is shadowed by the str() methods in class bodies
+    from typing_extensions import Self
+    from usfmtc.versification import Versification
 
 _bookslist = """GEN|50 EXO|40 LEV|27 NUM|36 DEU|34 JOS|24 JDG|21 RUT|4 1SA|31
         2SA|24 1KI|22 2KI|25 1CH|29 2CH|36 EZR|10 NEH|13 EST|10 JOB|42 PSA|150
@@ -43,7 +48,7 @@ _allbooks = ["FRT", "INT",
 
 nonScriptureBooks = ["FRT", "INT", "GLO", "TDX", "NDX", "CNC", "OTH", "BAK", "XXA", "XXB", "XXC", "XXD", "XXE", "XXF", "XXG", "XXM", "XXS"]
 
-def booknum(bookcode):
+def booknum(bookcode: str) -> int:
     if len(bookcode):
         if bookcode[0] in "ABC":
             return int(bookcode[1:]) + (ord(bookcode[0])-64) * 10 + 100
@@ -55,6 +60,8 @@ def booknum(bookcode):
 _allbkmap = {k: i for i, k in enumerate(_allbooks)} 
 
 allbooks = [b.split("|")[0] for b in _bookslist.split() if b != "ZZZ|0"]
+# books leaves out FRT and XXS too, so its numbers are not indexes into allbooks
+_allbookindex = {b: i for i, b in enumerate(allbooks)}
 books = dict((b.split("|")[0], i) for i, b in enumerate([bk for bk in _bookslist.split() if bk[-2:] != "|0"]))
 bookcodes = dict((b.split("|")[0], "{:02d}".format(i+1)) for i, b in enumerate(_bookslist.split()[:99]) if b[-2:] != "|0")
 bookcodes.update(_endBkCodes)
@@ -70,7 +77,9 @@ class _MarkerRef:
     word: Optional[int] = None
     char: Optional[str] = None
 
-    def __eq__(self, context:'_MarkerRef'):
+    def __eq__(self, context: object) -> bool:
+        if not isinstance(context, _MarkerRef):
+            return NotImplemented
         if self.mrkr != context.mrkr:
             return False
         elif self.index != context.index:
@@ -81,10 +90,10 @@ class _MarkerRef:
             return False
         return True
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.str(force=True)
 
-    def str(self, context: Optional['_MarkerRef']=None, force: int=0):
+    def str(self, context: Optional['_MarkerRef']=None, force: int=0) -> str:
         res = []
         if force > 1 or context is None or context.mrkr != self.mrkr or context.index != self.index:
             res.append("!"+self.mrkr)
@@ -100,23 +109,24 @@ class _MarkerRef:
             res.append(str(self.char))
         return "".join([s for s in res if s is not None])
 
-    def copy(self):
+    def copy(self) -> 'Self':
         return self.__class__(self.mrkr, self.index, self.word, self.char)
 
-    def getword(self, default=0):
+    def getword(self, default: Any = 0) -> Any:
         return self.word or default
 
-    def setword(self, val):
+    def setword(self, val: Optional[int]) -> None:
         self.word = val
 
-    def getchar(self, default=0):
+    # char is a str from parsing ("+N"), but callers set and compare it as an int
+    def getchar(self, default: Any = 0) -> Any:
         return self.char or default
 
-    def setchar(self, val):
+    def setchar(self, val: Any) -> None:
         self.char = val
 
 
-def intend(s: str) -> Optional[int]:
+def intend(s: Optional[str]) -> Optional[int]:
     if not s:
         return None
     elif s == "end":
@@ -144,7 +154,7 @@ def parseverse(s: str) -> Tuple[int, Optional[str]]:
     raise SyntaxError(f"Badly structured verse: {s}")
 
 _reindex = re.compile(r"([0-9a-z_-]+)(?:\[([0-9]+)\])?")
-def asmarkers(s: str, t: str) -> List[_MarkerRef]:
+def asmarkers(s: Optional[str], t: Optional[str]) -> Optional[List[_MarkerRef]]:
     res = []
     b = []
     if s is not None and len(s):
@@ -228,7 +238,7 @@ class Environment:
     titlecase: bool = False
     __allfields__ = "booksep chapsep versesep cvsep bookspace rangemk sep verseid end nobook nochap".split()
 
-    def __init__(self, **kw):
+    def __init__(self, **kw: Any) -> None:
         for k, v in kw.items():
             setattr(self, k, v)
 
@@ -254,7 +264,7 @@ class Environment:
             Returns (book id, end of the name) or None """
         return None
 
-    def copy(self, **kw):
+    def copy(self, **kw: Any) -> 'Self':
         res = self.__class__()
         for a in self.__allfields__:
             setattr(res, a, kw[a] if a in kw else getattr(self, a))
@@ -262,30 +272,30 @@ class Environment:
 
 class BookNamesEnvironment(Environment):
     ''' Localising Environment based on BookNames.xml '''
-    def __init__(self, *a, **kw):
+    def __init__(self, *a: str, **kw: Any) -> None:
         super().__init__(**kw)
-        self.booknames = {}
+        self.booknames: dict[str, tuple[Optional[str], ...]] = {}
         self.level = 2
-        self.bookstrings = {}
+        self.bookstrings: dict[str, str] = {}
         if len(a):
             self.readBookNames(a[0])
 
-    def localbook(self, bk, level=-1):
+    def localbook(self, bk: str, level: Optional[int] = -1) -> str:
         if level == -1:
             level = self.level
         res = self.booknames.get(bk, None)
-        if res is None or level >= len(res):
+        if res is None or level >= len(res):  # type: ignore[operator]  # a None level fails here, as before
             return super().localbook(bk, level)
         else:
-            return res[level]
+            return res[level]  # type: ignore[index,return-value]  # a name missing from BookNames.xml gives None
 
-    def parsebook(self, bk):
+    def parsebook(self, bk: str) -> str:
         res = self.bookstrings.get(bk.lower(), None)
         if res is None:
             return super().parsebook(bk)
         return res
 
-    def matchbook(self, s, start=0):
+    def matchbook(self, s: str, start: int = 0) -> Optional[Tuple[str, int]]:
         """ The longest book name or prefix at start, ending at a word boundary """
         longest = max((len(k) for k in self.bookstrings), default=0)
         for i in range(min(len(s), start + longest), start, -1):
@@ -296,7 +306,7 @@ class BookNamesEnvironment(Environment):
                 return res, i
         return None
 
-    def copy(self, **kw):
+    def copy(self, **kw: Any) -> 'Self':
         res = super().copy(**kw)
         for a in "booknames bookstrings level".split():
             setattr(res, a, getattr(self, a))
@@ -304,15 +314,16 @@ class BookNamesEnvironment(Environment):
 
 #--- end of inherited methods
 
-    def readBookNames(self, fpath):
+    def readBookNames(self, fpath: str) -> None:
         from xml.etree import ElementTree as et
         doc = et.parse(fpath)
         for b in doc.findall(".//book"):
             bkid = b.get("code")
             strs = [b.get(a) for a in ("abbr", "short", "long")]
+            assert bkid is not None     # addBookName needs a code
             self.addBookName(bkid, *strs)
 
-    def addBookName(self, bkid, *strs):
+    def addBookName(self, bkid: str, *strs: Optional[str]) -> None:
         self.booknames[bkid] = strs
         self.bookstrings[bkid.lower()] = bkid
         for s in strs:
@@ -334,8 +345,12 @@ class Ref:
     word: Optional[int] = None
     char: Optional[int] = None
     mrkrs: Optional[List["_MarkerRef"]] = None
+    strend: int     # index in the parsed string after the reference
+    strict: bool
+    env: Optional[Environment]
 
-    versification: Optional[List[List[int]]] = None
+    # "Loading" while the versification is being read, which itself makes references
+    versification: Optional[Union["Versification", str]] = None
     _rebook = re.compile(regexes["book"], flags=re.X|re.I)
     _rebooklax = re.compile(regexes["booklax"], flags=re.X|re.I)
     _reafterbook = re.compile(regexes["afterbook"], flags=re.X|re.I)
@@ -345,7 +360,8 @@ class Ref:
 
     def __new__(cls, string: Optional[str] = None,
                     context: Optional['Ref'] = None, start: int = -1,
-                    bookranges: bool = False, **kw):
+                    bookranges: bool = False, **kw: Any) -> Any:
+        # Any: a string can give a RefRange rather than a Ref
         if string is None or not len(string) or start != -1:
             return super().__new__(cls)
         res = RefList(string, context=context, bookranges=bookranges, **kw)
@@ -359,7 +375,7 @@ class Ref:
         return res[0]
 
     @classmethod
-    def fromBCV(cls, bcv: int) -> "Ref":
+    def fromBCV(cls, bcv: int) -> Optional["Ref"]:
         """ Parses an int BBBCCCVVV into a reference """
         v = bcv % 1000
         b = int(bcv / 1000000)
@@ -371,7 +387,7 @@ class Ref:
         return cls(book=bk, chapter=c, verse=v)
 
     @classmethod
-    def loadversification(cls, fname=None):
+    def loadversification(cls, fname: Optional[str]=None) -> Optional[Union["Versification", str]]:
         from usfmtc.versification import cached_versification
         if fname is None:
             fname = os.path.join(os.path.dirname(__file__), 'org.vrs')
@@ -380,7 +396,7 @@ class Ref:
         return cls.versification
 
     def __init__(self, s: Optional[str]=None,
-                    context: Optional['Ref']=None, start:int=0, strict: bool=False, fullmatch: bool=False, **kw):
+                    context: Optional['Ref']=None, start:int=0, strict: bool=False, fullmatch: bool=False, **kw: Any) -> None:
         if getattr(self, 'chapter', None) is not None or getattr(self, 'book', None) is not None:
             return
         self.strict = strict
@@ -417,7 +433,7 @@ class Ref:
         if 'versification' in kw:
             self.versification = kw['versification']
 
-    def parse(self, s: str, context: Optional['Ref']=None, start: int=0, strict: bool=False, single: bool=True, **kw):
+    def parse(self, s: str, context: Optional['Ref']=None, start: int=0, strict: bool=False, single: bool=True, **kw: Any) -> None:
         """ Parses a single scripture reference relative to context if given.
             start is an index into the string
             strict requires at least a book and chapter
@@ -425,7 +441,7 @@ class Ref:
         self.strend = start
         if s is None or not len(s):
             return 
-        p = {}
+        p: dict[str, Any] = {}
         s = s.strip()
         bookre = self._rebook if strict else self._rebooklax
         # an environment can match local book names, which may hold spaces
@@ -466,9 +482,9 @@ class Ref:
         if single and p.get('book', None) in oneChbooks and p['verse'] is None:
             p['verse'] = p['chapter']
             p['chapter'] = 1
-        self.__init__(None, context, strict=strict, **p)
+        self.__init__(None, context, strict=strict, **p)  # type: ignore[misc]   # fills in self
 
-    def parsebook(self, bk, strict:bool=True):
+    def parsebook(self, bk: str, strict:bool=True) -> str:
         if self.env is not None:
             return self.env.parsebook(bk)
         bk = bk.upper()     # be kind
@@ -476,27 +492,27 @@ class Ref:
             raise SyntaxError(f"Illegal book name: {bk}")
         return bk
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.str()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "Ref('"+self.str(force=2)+"')"
 
-    def __eq__(self, o):
+    def __eq__(self, o: object) -> bool:
         if not isinstance(o, Ref):
             return False
         res = all(getattr(self, a) is None or getattr(o, a) is None or getattr(self, a) == getattr(o, a) for a in self._parmlist)
         # res = all(getattr(self, a) == getattr(o, a) for a in self._parmlist)
         return res
 
-    def identical(self, o):
+    def identical(self, o: object) -> bool:
         """ Tests to see if two references are identical """
         if not isinstance(o, Ref):
             return False
         res = all(getattr(self, a) == getattr(o, a) for a in self._parmlist)
         return res
 
-    def __contains__(self, o):
+    def __contains__(self, o: 'Ref | RefRange | None') -> bool:
         """ self is a point and is inside or equal to o """
         if o is None:
             return False
@@ -507,14 +523,14 @@ class Ref:
             return False
         return all(getattr(self, a) is None or getattr(self, a) == getattr(o, a) for a in self._parmlist)
 
-    def __lt__(self, o):
+    def __lt__(self, o: 'Ref | RefRange | None') -> bool:
         """ self entirely precedes o """
         if o is None:
             return False
         elif not isinstance(o, Ref):
             return o > self
         if self.book != o.book:
-            return books.get(self.book, 200) < books.get(o.book, 200)
+            return books.get(self.book or "", 200) < books.get(o.book or "", 200)
         elif self.chapter is None or o.chapter is None:
             return False
         elif self.chapter != o.chapter:
@@ -544,29 +560,30 @@ class Ref:
             return (self.char or 0) < (o.char or 0)
         return False
 
-    def __gt__(self, o):
+    def __gt__(self, o: 'Ref | RefRange | None') -> bool:
         """ self comes entirely after o """
         if o is None:
             return True
         return not self <= o
 
-    def __le__(self, o):
+    def __le__(self, o: 'Ref | RefRange') -> bool:
         """ self finishes before o finishes """
         return self < o or self in o
 
-    def __ge__(self, o):
+    def __ge__(self, o: 'Ref | RefRange') -> bool:
         """ self starts after o starts """
         return self > o or self in o
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash(tuple(getattr(self, a, "") for a in self._parmlist))
 
-    def __iter__(self):
-        return RefRangeIter(self)
+    def __iter__(self) -> Iterator['Ref']:
+        # RefRangeIter has no __iter__, but iter() only needs __next__
+        return RefRangeIter(self)  # type: ignore[return-value]
 
     def str(self, context: Optional['Ref'] = None, force: int = 0, env: Optional['Environment'] = None,
-            level: Optional[int] = -1, start:str = "book", fullchap:bool = False):
-        def neqa(c, s, a):
+            level: Optional[int] = -1, start:str = "book", fullchap:bool = False) -> str:
+        def neqa(c: Any, s: Any, a: str) -> bool:
             if getattr(s, a, None) is None:
                 return False
             if getattr(c, a, None) is None:
@@ -608,7 +625,7 @@ class Ref:
             res.append(getattr(self, 'subverse', '') or "")
             force = max(2, iniforce)
         sep = "!"
-        if getattr(self, 'word', None) is not None and (force > 1 or context.word is not None and neqa(context, self, 'word')):
+        if self.word is not None and (force > 1 or context.word is not None and neqa(context, self, 'word')):
             if len(res):
                 res.append(sep)
             res.append(strend(self.word))
@@ -619,7 +636,7 @@ class Ref:
         else:
             force = iniforce
         sep = "+"
-        if getattr(self, 'char', None) is not None and (force > 1 or context.char is not None and neqa(context, self, 'char')):
+        if self.char is not None and (force > 1 or context.char is not None and neqa(context, self, 'char')):
             if len(res):
                 res.append(sep)
             res.append(strend(self.char))
@@ -627,28 +644,30 @@ class Ref:
         else:
             force = iniforce
         sep = "!"
-        if getattr(self, 'mrkrs', None) is not None and len(self.mrkrs):
+        if self.mrkrs is not None and len(self.mrkrs):
             for i, m in enumerate(self.mrkrs):
                 if force < 2 and context is not None and context.mrkrs is not None and i < len(context.mrkrs):
                     if context.mrkrs[i] != m:
                         res.append(m.str(context=context.mrkrs[i], force=force or (len(res) != 0)))
-                elif force:
+                else:       # nothing in the context to leave it out against
                     res.append(m.str(force=force))
         return "".join([s for s in res if s is not None])
 
-    def bcv(self):
+    def bcv(self) -> int:
         """ Returns an integer BBBCCCVVV """
-        return (books[self.book] * 1000 + self.chapter) * 1000 + self.verse
+        if self.book is None or self.chapter is None or self.verse is None:
+            raise ValueError(f"{self!r} needs a book, chapter and verse to give a BBBCCCVVV")
+        return ((_allbookindex[self.book] + 1) * 1000 + self.chapter) * 1000 + self.verse
 
     @property
-    def first(self):
+    def first(self) -> "Ref":
         return self
 
     @property
-    def last(self):
+    def last(self) -> "Ref":
         return self
 
-    def copy(self, cls=None, **kws):
+    def copy(self, cls: Optional[type['Ref']] = None, **kws: Any) -> 'Ref':
         if cls is None:
             cls = self.__class__
         kw = {k: getattr(self, k) for k in self._parmlist}
@@ -658,7 +677,7 @@ class Ref:
         kw.update(kws)
         return cls(**kw)
 
-    def _setall(self, val, stopat=None):
+    def _setall(self, val: int, stopat: Optional['builtins.str'] = None) -> 'Ref':
         res = self.copy()
         for a in ('chapter', 'verse', 'word', 'char'):
             if getattr(self, a, None) is None:
@@ -667,40 +686,39 @@ class Ref:
                 break
         return res
 
-    def end(self, verseonly=True):
+    def _vrs(self) -> Optional["Versification"]:
+        """ The versification, the default if none is set. None while it is being read """
+        vrs = self.first.versification or Ref.loadversification()
+        return None if isinstance(vrs, str) else vrs
+
+    def end(self, verseonly: bool = True) -> 'Ref':
         ''' Returns the last reference in the given reference. verseonly limits
             the result to the verse, otherwise goes to character '''
-        if self.last is not self:
-            self.last = self.last.end()
-            return self.last
         res = self._setall(-1, stopat="verse" if verseonly else None)
         if res.chapter == -1:
-            vrs = self.versification or Ref.loadversification()
-            vbk = vrs[self.book]
+            vrs = self._vrs()
+            vbk = vrs[self.book] if vrs is not None else None
             if vbk is not None:
                 res.chapter = len(vbk) - 1      # vbk[0] precedes chapter 1
         if res.verse == -1:
             res.verse = self._getmaxvrs(self.book, res.chapter)
         return res
 
-    def start(self, verseonly=True):
+    def start(self, verseonly: bool = True) -> 'Ref':
         ''' Returns the first reference in the reference. verseonly limits
             the result to the verse, otherwise goes to the chapter '''
-        if self.first is not self:
-            self.first = self.first.start(verseOnly=verseOnly)
-            return self.first
         return self._setall(1, stopat="verse" if verseonly else None)
 
-    def expand(self, verseonly=True):
+    def expand(self, verseonly: bool = True) -> 'Ref | RefRange':
         ''' Returns a RefRange of the first and last in the reference '''
         return RefRange(self.start(verseonly=verseonly), self.end(verseonly=verseonly))
 
-    def _getmaxvrs(self, bk, chap):
+    def _getmaxvrs(self, bk: Optional['builtins.str'], chap: Optional[int]) -> int:
         """ Returns the maximum verse for the book and chapter in this versification """
         if chap is None:
             return 200
-        vrs = self.first.versification or Ref.loadversification()
-        if isinstance(vrs, str) and vrs == "Loading":
+        vrs = self._vrs()
+        if vrs is None:
             return 200
         vbk = vrs[bk]
         if vbk is None:
@@ -711,20 +729,28 @@ class Ref:
             maxvrs = vbk[chap] - (vbk[chap-1] if chap > 1 else 0)
         return maxvrs
 
-    def isvalid(self):
+    def isvalid(self) -> bool:
         """ Returns whether the reference is valid in its versification """
-        vrs = self.first.versification or Ref.loadversification()
+        vrs = self._vrs()
         if self.book not in books:
             return False
+        elif vrs is None:
+            return True     # can't tell while the versification is read
         book = vrs[self.book]
-        if book is None or len(book) <= self.chapter:
+        if book is None:
             return False
-        if book[self.chapter] - book[self.chapter-1] < self.verse:
+        elif self.chapter is None:      # a whole book
+            return True
+        elif len(book) <= self.chapter:
+            return False
+        elif self.verse is None:        # a whole chapter
+            return True
+        elif book[self.chapter] - book[self.chapter-1] < self.verse:
             return False
         # checking subverse, word and char involves having access to the document
         return True
 
-    def nextverse(self, after=False, thisbook=False):
+    def nextverse(self, after: bool = False, thisbook: bool = False) -> Optional['Ref']:
         """ Returns the reference following this. If after is set then return
             the reference after the known value (e.g. "GEN" returns "EXO 1:1")
             otherwise return the first ref in reference (GEN 1:1). thisbook
@@ -737,17 +763,18 @@ class Ref:
         else:
             r.verse += 1
         if r.verse > maxvrs:
-            if not self.versification or self.versification == "Loading":
+            vrs = self._vrs()
+            if vrs is None:
                 maxchap = 200
             else:
-                maxchap = len(self.versification[r.book] or [])
+                maxchap = len(vrs[r.book] or [])
             r.chapter = (r.chapter + 1) if r.chapter is not None else maxchap+1 if after else 1
             r.verse = 1
             if r.book not in books:
                 r.book = "GEN"
                 r.chapter = 1
-            elif not thisbook and (self.versification is None or r.chapter >= len(self.versification[r.book] or [])):
-                newbk = books[r.book] + 1
+            elif not thisbook and (vrs is None or r.chapter >= len(vrs[r.book] or [])):
+                newbk = _allbookindex[r.book] + 1
                 while newbk < len(allbooks) and allbooks[newbk] not in books:
                     newbk += 1
                 if newbk >= len(allbooks):
@@ -756,36 +783,38 @@ class Ref:
                 r.chapter = 1
         return r
 
-    def allchaps(self):
+    def allchaps(self) -> Iterator['Ref']:
         """ Yields each chapter in the reference """
         if self.chapter is not None:
             yield self
             return
-        for c in range(1, self.end().chapter + 1):
+        endchap = self.end().chapter
+        assert endchap is not None
+        for c in range(1, endchap + 1):
             yield Ref(product=self.product, book=self.book, chapter=c)
 
-    def allbooks(self):
+    def allbooks(self) -> Iterator['Ref']:
         yield self
 
-    def getword(self, default=0):
+    def getword(self, default: Any = 0) -> Any:
         if self.mrkrs is not None and len(self.mrkrs):
             return self.mrkrs[-1].word or default
         else:
             return self.word or default
 
-    def setword(self, val):
+    def setword(self, val: Optional[int]) -> None:
         if self.mrkrs is not None and len(self.mrkrs):
             self.mrkrs[-1].word = val
         else:
             self.word = val
 
-    def getchar(self, default=0):
+    def getchar(self, default: Any = 0) -> Any:
         if self.mrkrs is not None and len(self.mrkrs):
             return self.mrkrs[-1].char or default
         else:
             return self.char or default
 
-    def setchar(self, val):
+    def setchar(self, val: Any) -> None:
         if self.mrkrs is not None and len(self.mrkrs):
             self.mrkrs[-1].char = val
         else:
@@ -793,17 +822,24 @@ class Ref:
 
 
 class RefRange:
+    first: Ref
+    last: Ref
+    versification: Optional[Union["Versification", str]]     # set by Versification.remap
+    strict: bool
+    strend: int
+    sep: str
 
     @classmethod
-    def fromRef(cls, r):
+    def fromRef(cls, r: Ref) -> 'Ref | RefRange':
         return cls(r, r.end())
 
-    def __new__(cls, first: Optional[Ref]=None, last: Optional[Ref]=None, **kw):
-        if first is not None and first.identical(last):
+    def __new__(cls, first: Ref, last: Ref, **kw: Any) -> Any:
+        # Any: identical ends give the Ref, not a RefRange
+        if first.identical(last):
             return first
         return super().__new__(cls)
 
-    def __init__(self, first: Optional[Ref]=None, last: Optional[Ref]=None, strict: bool=False, test: bool=True,  **kw):
+    def __init__(self, first: Ref, last: Ref, strict: bool=False, test: bool=True,  **kw: Any) -> None:
         self.strict = strict
         self.first = first.first
         self.last = last.last
@@ -819,7 +855,7 @@ class RefRange:
         if isinstance(self.last, RefRange):
             raise ValueError(f"Nested RefRange({self.last})")
 
-    def __getattr__(self, a):
+    def __getattr__(self, a: str) -> Any:
         if a in Ref._parmlist:
             f = getattr(self.first, a)
             l = getattr(self.last, a)
@@ -829,66 +865,67 @@ class RefRange:
                 raise AttributeError(f"RefRange unequal values for {a}. {f} != {l}")
         raise AttributeError(f"RefRange unknown attribute {a}")
 
-    def str(self, context:Optional[Ref]=None, **kw):
+    def str(self, context:Optional[Ref]=None, **kw: Any) -> str:
         res = [self.first.str(context, **kw)]
         res.append(getattr(self, 'sep', "-"))
         kw['start'] = ''
         res.append(self.last.str(self.first, **kw))
         return "".join(res)
 
-    def __str__(self):
+    def __str__(self) -> 'builtins.str':
         return self.str()
 
-    def __repr__(self):
+    def __repr__(self) -> 'builtins.str':
         return "RefRange({!r}-{!r})".format(self.first, self.last)
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """ The ranges are identical """
         if not isinstance(other, RefRange):
             return False
         return self.first == other.first and self.last == other.last
 
-    def __lt__(self, o):
+    def __lt__(self, o: 'Ref | RefRange') -> bool:
         """ We are entirely before the start of the other """
         return self.last < o.first
 
-    def __le__(self, o):
+    def __le__(self, o: 'Ref | RefRange') -> bool:
         """ None of us is after the other """
         return not self.last > o.last
 
-    def __gt__(self, o):
+    def __gt__(self, o: 'Ref | RefRange') -> bool:
         """ We are entirely after the last of the other """
         return self.first > o.last
 
-    def __ge__(self, o):
+    def __ge__(self, o: 'Ref | RefRange') -> bool:
         """ None of us is before the start of the other """
         return not self.last < o.first
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash((self.first, self.last))
 
-    def __contains__(self, r):
+    def __contains__(self, r: 'Ref | RefRange') -> bool:
         """ Tests for entire containment of r inside self """
         return r.first >= self.first and r.last <= self.last
 
-    def expand(self):
+    def expand(self) -> 'Self':
         self.first = self.first.start()
         self.last = self.last.end()
         return self
 
-    def isvalid(self):
+    def isvalid(self) -> bool:
         return self.first.isvalid() and self.last.isvalid()
 
-    def __iter__(self):
-        return RefRangeIter(self)
+    def __iter__(self) -> Iterator[Ref]:
+        # RefRangeIter has no __iter__, but iter() only needs __next__
+        return RefRangeIter(self)  # type: ignore[return-value]
 
-    def __next__(self):
-        r = self.first
+    def __next__(self) -> Iterator[Ref]:
+        r: Optional[Ref] = self.first
         while r is not None and r <= self.last:
             yield r
             r = r.nextverse()
 
-    def allchaps(self):
+    def allchaps(self) -> Iterator['Ref | RefRange']:
         """ Yields each chapter in the range: whole chapters as chapter refs,
             partial ones as ranges or verses """
         if self.first.book != self.last.book:
@@ -897,6 +934,7 @@ class RefRange:
             return
         first, last = self.first.start(), self.last.end()
         bk = first.book
+        assert first.chapter is not None and last.chapter is not None   # start() and end() set them
         for c in range(first.chapter, last.chapter + 1):
             maxvrs = first._getmaxvrs(bk, c)
             s = first if c == first.chapter else Ref(product=first.product, book=bk, chapter=c, verse=1)
@@ -906,7 +944,7 @@ class RefRange:
             else:
                 yield RefRange(s, e)
 
-    def allbooks(self):
+    def allbooks(self) -> Iterator['Ref | RefRange']:
         """ Yields each book in the range: whole books as book refs """
         if self.first.book != self.last.book:
             for r in self.expandBooks():
@@ -920,17 +958,17 @@ class RefRange:
         else:
             yield RefRange(first, last)
 
-    def copy(self, cls=None):
+    def copy(self, cls: Optional[type] = None) -> 'Ref | RefRange':
         if cls is None or not issubclass(cls, RefRange):
             cls = self.__class__
         return cls(self.first, self.last)
 
-    def expandBooks(self):
+    def expandBooks(self) -> List['Ref | RefRange']:
         ''' Return a list of Refs and RefRanges such that no result spans more
             than one book '''
-        def nextbook(bk):
+        def nextbook(bk: 'builtins.str') -> Optional['builtins.str']:
             try:
-                return allbooks[books[bk]+1]
+                return allbooks[_allbookindex[bk]+1]
             except (IndexError, KeyError):
                 return None
 
@@ -938,7 +976,7 @@ class RefRange:
         if book is None:
             return [self]
         product = self.first.product        # each book's part is in the same product
-        res = [self.__class__(self.first, self.first.__class__(product=product, book=book, chapter=chaps[book], verse=-1))]
+        res: List[Ref | RefRange] = [self.__class__(self.first, self.first.__class__(product=product, book=book, chapter=chaps[book], verse=-1))]
         book = nextbook(book)
         while book is not None and book != self.last.book:
             res.append(self.first.__class__(product=product, book=book))
@@ -949,11 +987,11 @@ class RefRange:
 
 class RefRangeIter:
 
-    def __init__(self, base):
-        self.r = base.first.start()
+    def __init__(self, base: 'Ref | RefRange') -> None:
+        self.r: Optional[Ref] = base.first.start()
         self.last = base.last.end()
 
-    def __next__(self):
+    def __next__(self) -> Ref:
         if self.r is None:
             raise StopIteration
         res = self.r
@@ -962,10 +1000,10 @@ class RefRangeIter:
         return res
 
 
-class RefList(UserList):
-    def __init__(self, content: Optional[str | List[Ref | RefRange]] = None,
+class RefList(UserList[Union[Ref, "RefRange"]]):
+    def __init__(self, content: Optional[str | Sequence[Ref | RefRange] | Ref | RefRange] = None,
                 context: Optional[Ref]=None, start: int=0, sep: Optional[str]=None, 
-                strict: bool=False, **kw):
+                strict: bool=False, **kw: Any) -> None:
         if issubclass(content.__class__, (list, tuple, RefList)):
             super().__init__(content)
         elif issubclass(content.__class__, (Ref, RefRange)):
@@ -973,12 +1011,12 @@ class RefList(UserList):
         else:
             super().__init__()
             if content is not None and len(content):        # assume it's a str
-                self.parse(content, context, start=start, sep=sep, strict=strict, **kw)
+                self.parse(cast(str, content), context, start=start, sep=sep, strict=strict, **kw)
         self.strict = strict
 
-    def parse(self, s: str, context:Ref=None, start:int=0, sep:str=None, bookranges:bool=False, 
-                            factory=Ref, rangefactory=RefRange, **kw):
-        res = []
+    def parse(self, s: str, context: Optional[Ref]=None, start:int=0, sep: Optional[str]=None, bookranges:bool=False,
+                            factory: Callable[..., Any] = Ref, rangefactory: Callable[..., Any] = RefRange, **kw: Any) -> None:
+        res: List[Ref | RefRange] = []
         if sep is None or all(x in "\n\t\r ,;" for x in sep):
             sep = "\n\r\t ,;"
         start = 0
@@ -999,9 +1037,10 @@ class RefList(UserList):
             if not bookranges and r.first.book != r.last.book:
                 res.extend(r.expandBooks())
             if inrange:
-                res[-1] = rangefactory(res[-1], r, sep=rangesep, **kw) if rangesep != "-" else rangefactory(res[-1], r, **kw)
-                if not bookranges and res[-1].first.book != res[-1].last.book:
-                    res[-1:] = res[-1].expandBooks()
+                rr = rangefactory(res[-1], r, sep=rangesep, **kw) if rangesep != "-" else rangefactory(res[-1], r, **kw)
+                res[-1] = rr
+                if not bookranges and rr.first.book != rr.last.book:
+                    res[-1:] = rr.expandBooks()
                 inrange = False
             else:
                 res.append(r)
@@ -1009,10 +1048,10 @@ class RefList(UserList):
             start = r.strend
         self.extend(res)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.str()
 
-    def str(self, context: Optional[Ref] = None, force: int = 0, env: Optional['Environment'] = None, nosep=True, **kw):
+    def str(self, context: Optional[Ref] = None, force: int = 0, env: Optional['Environment'] = None, nosep: bool = True, **kw: Any) -> str:
         res = []
         for i, r in enumerate(self):
             if (not nosep or i > 0) and context is not None:
@@ -1025,20 +1064,21 @@ class RefList(UserList):
             kw['start'] = ""
         return "".join(res)
 
-    def __getattr__(self, a):
+    def __getattr__(self, a: 'builtins.str') -> Any:
         if self.__dict__.get("strict", False):
             raise AttributeError(f"Ref attribute {a} queried on strict list")
         if 'data' in self.__dict__ and len(self) and a in Ref._parmlist:
             return getattr(self[0], a)
         raise AttributeError(f"Bad attribute {a} or missing references")
 
-    def simplify(self, sort=True, bookranges=False):
-        res = []
-        lastref = Ref()
-        temp = []
+    def simplify(self, sort: bool = True, bookranges: bool = False) -> 'Self':
+        res: List[Ref | RefRange] = []
+        lastref: Ref | RefRange = Ref()
+        temp: List[Ref | RefRange] = []
         if sort:
             self.sort()
         for i,r in enumerate(self):
+            t: Optional[Ref]
             t, u = (r.first, r.last)
             if r.first == r.last and all(getattr(r.first, a, None) is None for a in Ref._parmlist[3:]):
                 if isinstance(r, RefRange):
@@ -1055,7 +1095,7 @@ class RefList(UserList):
                 if isinstance(res[-1], RefRange):
                     res[-1].last = u
                 else:
-                    res[-1] = RefRange(lastref, u)
+                    res[-1] = RefRange(res[-1], u)
             else:
                 if len(temp):
                     res.extend(temp)
@@ -1070,38 +1110,41 @@ class RefList(UserList):
         return self
 
     @property
-    def first(self):
+    def first(self) -> Optional[Ref]:
         return self[0].first if len(self) else None
 
     @property
-    def last(self):
+    def last(self) -> Optional[Ref]:
         return self[-1].last if len(self) else None
 
-    def allrefs(self):
+    def allrefs(self) -> Iterator[Ref]:
         for r in self:
             yield from r
 
-    def allchaps(self):
+    def allchaps(self) -> Iterator[Ref | RefRange]:
         for r in self:
             yield from r.allchaps()
 
-    def allbooks(self):
+    def allbooks(self) -> Iterator[Ref | RefRange]:
         for r in self:
             yield from r.allbooks()
 
-    def bookrange(self, r):
-        res = []
-        if r.first.chapter not in (None, 1) or r.first.verse not in (None, "1"):
-            res.append(RefRange(r.first, Ref(r.first.book).end()))
-        else:
-            res.append(r.first)
+    def bookrange(self, r: Ref | RefRange) -> List[Ref | RefRange]:
+        def wholebook(x: Ref) -> Ref:
+            res: Ref = x.copy(chapter=None, verse=None, subverse=None, word=None, char=None, mrkrs=None)
+            return res
+        res: List[Ref | RefRange] = []
+        if r.first.chapter not in (None, 1) or r.first.verse not in (None, 1):
+            res.append(RefRange(r.first, wholebook(r.first).end()))
+        else:       # from the start of the book
+            res.append(wholebook(r.first))
         if r.last.chapter is not None or r.last.verse is not None:
-            res.append(RefRange(Ref(r.last.book).start(), r.last))
+            res.append(RefRange(wholebook(r.last).start(), r.last))
         else:
             res.append(r.last)
         try:
-            first = allbooks.index(r.first.book)
-            last = allbooks.index(r.last.book)
+            first = allbooks.index(r.first.book)  # type: ignore[arg-type]  # a None book raises ValueError, handled below
+            last = allbooks.index(r.last.book)  # type: ignore[arg-type]
         except ValueError:
             return res
         for i in range(first+1, last):
@@ -1109,15 +1152,15 @@ class RefList(UserList):
         return res
 
 class RefJSONEncoder(json.JSONEncoder):
-    def default(self, obj):
+    def default(self, obj: Any) -> Any:
         if isinstance(obj, (Ref, RefRange, RefList)):
             return str(obj)
         elif isinstance(obj, set):
             return sorted(obj)
-        return super()(obj)
+        return super().default(obj)
 
 
-def main():
+def main() -> None:
     import sys
 
     if len(sys.argv) > 1:

@@ -9,9 +9,15 @@ parser.
 """
 
 import re, inspect, io, os
-from typing import Optional, Dict, List, Union
+from typing import Any, Callable, cast, Iterable, Iterator, Literal, Mapping, Optional, Dict, List, Set, Tuple, TypeVar, Union, TYPE_CHECKING
 from usfmtc.reference import RefList, Ref, RefRange, Environment
 from usfmtc.usfmgenerate import usx2usfm
+if TYPE_CHECKING:
+    from typing_extensions import Self      # typing.Self is 3.11+; only the type checker reads this
+    from usfmtc.projects import Project, Projects
+    from usfmtc.versification import Versification
+
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 
 class ModuleError(Exception):
@@ -27,9 +33,9 @@ def note(err: Exception, context: Optional[str] = None, line: Optional[int] = No
         if hasattr(err, "add_note"):
             err.add_note(context)
         else:                       # before Python 3.11
-            err.__notes__ = getattr(err, "__notes__", []) + [context]
+            setattr(err, "__notes__", getattr(err, "__notes__", []) + [context])
     if getattr(err, "moduleline", None) is None:
-        err.moduleline = line
+        setattr(err, "moduleline", line)
     return err
 
 
@@ -41,19 +47,21 @@ def errormessage(err: Exception) -> str:
 class Line(int):
     """ A line number in a module file. file names the included file it is in,
         relative to the module, or is None for the module itself """
-    def __new__(cls, n: int, file: Optional[str] = None):
+    file: Optional[str]
+
+    def __new__(cls, n: int, file: Optional[str] = None) -> "Self":
         res = super().__new__(cls, n)
         res.file = file
         return res
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.file}:{int(self)}" if self.file else str(int(self))
 
-    def __format__(self, spec):
+    def __format__(self, spec: str) -> str:
         return format(str(self), spec) if not spec else super().__format__(spec)
 
     @classmethod
-    def at(cls, pos, offset: int = 0):
+    def at(cls, pos: Any, offset: int = 0) -> Optional["Line"]:
         """ The line of a parser position, or None """
         if pos is None or pos.l < 0:
             return None
@@ -64,70 +72,70 @@ class Result:
     """ A node in a parsed expression: literal text or a quoted literal """
     TEXT, QUOTED, CALL, VAR = range(4)
 
-    def __init__(self, s: str, kind: int = TEXT, src: Optional[str] = None, at: Optional[int] = None):
+    def __init__(self, s: str, kind: int = TEXT, src: Optional[str] = None, at: Optional[int] = None) -> None:
         self.s = s
         self.kind = kind
         self.src = src          # source text, where it differs from s
         self.at = at            # offset of the source in the expanded string
-        self.namenodes = None   # for ${...}, the nodes giving the name
+        self.namenodes: Optional[List["Result"]] = None   # for ${...}, the nodes giving the name
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Result({self.s!r}, {self.kind})"
 
-    def istext(self):
+    def istext(self) -> bool:
         return self.kind == self.TEXT
 
-    def isliteral(self):
+    def isliteral(self) -> bool:
         """ Text that is output as is, quoted or not """
         return self.kind in (self.TEXT, self.QUOTED)
 
-    def iscall(self):
+    def iscall(self) -> bool:
         return self.kind == self.CALL
 
-    def isvar(self):
+    def isvar(self) -> bool:
         return self.kind == self.VAR
 
-    def isempty(self):
+    def isempty(self) -> bool:
         return self.istext() and not self.s
 
-    def lstrip(self):
+    def lstrip(self) -> "Result":
         """ Whitespace around unquoted text is insignificant """
         return Result(self.s.lstrip()) if self.istext() else self
 
-    def rstrip(self):
+    def rstrip(self) -> "Result":
         return Result(self.s.rstrip()) if self.istext() else self
 
 
 class _Call(Result):
     """ A $name(...) function call. Each argument is a list of nodes. """
-    def __init__(self, name: str, args: List[List[Result]], start: int, src: str):
+    def __init__(self, name: str, args: List[List[Result]], start: int, src: str) -> None:
         super().__init__(name, self.CALL, src, start)
         self.name = name
         self.args = args
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Call({self.name}, {self.args!r})"
 
 
-def modulefn(name: str, lazy: bool = False):
+def modulefn(name: str, lazy: bool = False) -> Callable[[_F], _F]:
     """ Registers a method as the implementation of the module function $name.
         A lazy function is passed its arguments as functions that evaluate them. """
-    def deco(fn):
-        fn._modulefn = name
-        fn._modulelazy = lazy
+    def deco(fn: _F) -> _F:
+        setattr(fn, "_modulefn", name)
+        setattr(fn, "_modulelazy", lazy)
         return fn
     return deco
 
 
-def modulems(name: str, end: Optional[str] = None, middle: Optional[str] = None):
+def modulems(name: str, end: Optional[str] = None, middle: Optional[str] = None) -> Callable[[_F], _F]:
     """ Registers a method as the handler of the module milestone \\name. It is
         passed the milestone element, whose attributes are not yet expanded. If
         end is given, \\name..\\end is a block and the element holds its contents.
         A middle milestone in the block is gathered as a block to the end. """
-    def deco(fn):
-        fn._modulems = name
-        fn._modulemsend = end
-        fn._modulemsmiddle = middle
+    def deco(fn: _F) -> _F:
+        setattr(fn, "_modulems", name)
+        setattr(fn, "_modulemsend", end)
+        setattr(fn, "_modulemsmiddle", middle)
         return fn
     return deco
 
@@ -181,13 +189,15 @@ def protect(src: str) -> str:
 
 moduleext = os.path.join(os.path.dirname(__file__), "modules.ext")      # the module markers
 
-def _parseerrors(doc):
+def _parseerrors(doc: Any) -> List[Tuple[str, Optional[Line]]]:
     """ The errors the USFM parser found in doc, as (message, line) """
     return [(err[0], Line.at(err[1] if len(err) > 1 else None)) for err in (doc.errors or [])]
 
 
-def flattenModuleFile(fname: str, project=None, projects=None, booknames: Optional[str] = None,
-                      moderrors: Optional[list] = None, **kw):
+def flattenModuleFile(fname: str, project: Union["Project", str, None] = None,
+                      projects: Union["Projects", str, List[str], Tuple[str, ...], None] = None,
+                      booknames: Optional[str] = None,
+                      moderrors: Optional[List[Any]] = None, **kw: Any) -> Any:
     """ Reads a module file (any format readFile knows) and flattens it, returning
         the flattened USX document. USFM is protected (see protect) before it is
         parsed, and the module markers (moduleext) are added to the grammar.
@@ -219,6 +229,7 @@ def flattenModuleFile(fname: str, project=None, projects=None, booknames: Option
     if isinstance(projects, (list, tuple)):
         projects = Projects(*projects)
     if isinstance(project, str):
+        assert projects is not None     # set from the current directory above
         name, project = project, projects.findProject(project)
         if project is None:
             raise ValueError(f"No project {name} in {', '.join(projects.treedirs)}")
@@ -256,11 +267,13 @@ class Module:
     _nonamere = re.compile(r"(?=\()")       # the empty name of $(...)
     maxdepth = 50               # macro call nesting limit
 
-    def __init__(self, doc, envs: Optional[Dict[str, Environment]] = None, lang: Optional[str] = None,
+    def __init__(self, doc: Any, envs: Optional[Dict[str, Environment]] = None, lang: Optional[str] = None,
                  variables: Optional[Dict[str, Union[str, Dict[str, str]]]] = None,
-                 project=None, projects=None, path: Optional[str] = None,
-                 ldmldir: Optional[str] = None, refreshldml: bool = False, ldmlfetch=None,
-                 hlevel: Optional[int] = 1, **kw):
+                 project: Optional["Project"] = None, projects: Optional["Projects"] = None,
+                 path: Optional[str] = None,
+                 ldmldir: Optional[str] = None, refreshldml: bool = False,
+                 ldmlfetch: Optional[Callable[[str], bytes]] = None,
+                 hlevel: Optional[int] = 1, **kw: Any) -> None:
         """ project is the Project (see ptsettings) the module is flattened in: it gives
             the default language and its book names, and the scripture for references
             without a product. projects (a Projects) finds the projects of products.
@@ -279,30 +292,31 @@ class Module:
         self.project = project
         self.projects = projects
         if project is not None:
+            assert project.lang is not None     # ParatextSettings.parse() always sets langid
             self.lang = lang or project.lang
             self.envs.setdefault(project.lang, project.refenv)
             self.envs.setdefault("*", Environment())
         else:
             self.lang = lang or "*"
-        self.frames = [{}]          # variable frames, global first: name -> {lang: value}
+        self.frames: List[Dict[str, Dict[str, str]]] = [{}]          # variable frames, global first: name -> {lang: value}
         for k, v in (variables or {}).items():
             self.frames[0][k] = dict(v) if isinstance(v, dict) else {"*": v}
         if self.lang != "*":
             self.frames[0].setdefault("LANG", {"*": self.lang})
-        self.errors = []
-        self.functions = {}
-        self.milestones = {}
-        self.blocks = {}            # start milestone -> end milestone
-        self.middles = {}           # start milestone -> middle milestone
-        self.macros = {}            # name -> (params, rest param or None, body)
-        self.refconfigs = {"default": dict(self._refsettings)}     # \mrefconfig name -> settings
-        self.verseoccs = {}         # (book, chapter, verse) -> the last occurrence \mref gave it
-        self.topdefs = set()        # top level \\mdef-s elements, removed by the walk
+        self.errors: List[Tuple[str, Optional[int]]] = []
+        self.functions: Dict[str, Callable[..., str]] = {}
+        self.milestones: Dict[str, Callable[..., Any]] = {}
+        self.blocks: Dict[str, str] = {}            # start milestone -> end milestone
+        self.middles: Dict[str, str] = {}           # start milestone -> middle milestone
+        self.macros: Dict[str, Tuple[List[str], Optional[str], Any]] = {}  # name -> (params, rest param or None, body)
+        self.refconfigs: Dict[str, Dict[str, Any]] = {"default": dict(self._refsettings)}     # \mrefconfig name -> settings
+        self.verseoccs: Dict[Tuple[Optional[str], Optional[int], str], int] = {}         # (book, chapter, verse) -> the last occurrence \mref gave it
+        self.topdefs: Set[Any] = set()        # top level \\mdef-s elements, removed by the walk
         self.depth = 0
         self.path = path
-        self.ldmlopts = {"ldmldir": ldmldir, "refresh": refreshldml, "fetch": ldmlfetch}
-        self.ldmls = {}             # lang -> LDML tree, got once per flattening
-        self.locs = []              # (Pos, string) being expanded, innermost last
+        self.ldmlopts: Dict[str, Any] = {"ldmldir": ldmldir, "refresh": refreshldml, "fetch": ldmlfetch}
+        self.ldmls: Dict[str, Any] = {}             # lang -> LDML tree, got once per flattening
+        self.locs: List[Tuple[Any, str]] = []              # (Pos, string) being expanded, innermost last
         for k in dir(self.__class__):
             v = getattr(self.__class__, k)
             if not callable(v):
@@ -316,7 +330,7 @@ class Module:
                 if v._modulemsmiddle is not None:
                     self.middles[v._modulems] = v._modulemsmiddle
 
-    def flatten(self):
+    def flatten(self) -> Any:
         """ Returns a copy of the document with its contents expanded """
         res = self.doc.copy(deep=True)
         self._includes(res.getroot(), self.path, [os.path.abspath(self.path)] if self.path else [])
@@ -325,7 +339,7 @@ class Module:
         self._walk(res.getroot())
         return res
 
-    def _includes(self, root, path: Optional[str], stack: List[str]):
+    def _includes(self, root: Any, path: Optional[str], stack: List[str]) -> None:
         """ Replaces each \\minclude milestone in root with the contents of the
             module file it names, relative to path, with its own includes done.
             stack holds the files being included. """
@@ -337,7 +351,7 @@ class Module:
                 raise
             self._splice(e.parent, e, [rep])
 
-    def _include(self, e, path: Optional[str], stack: List[str]):
+    def _include(self, e: Any, path: Optional[str], stack: List[str]) -> Any:
         """ The root of the module file that \\minclude e names, without its \\id """
         from usfmtc.usfm import readFile
         name = self._attr(e, "name").strip()
@@ -368,13 +382,13 @@ class Module:
         self._includes(root, fpath, stack + [fpath])
         return root
 
-    def _gather(self, root):
+    def _gather(self, root: Any) -> None:
         """ Turns each block milestone pair into a single start milestone element
             holding the block's contents. Inner blocks are gathered first. """
         ends = set(self.blocks.values())
         middles = set(self.middles.values())
-        stack = []          # [start, middle or None]
-        pairs = []
+        stack: List[List[Any]] = []          # [start, middle or None]
+        pairs: List[Tuple[Any, ...]] = []
         given = set(root.iter())
         empties = {e for e in given if self._isempty(e)}
         for e in root.iter("ms"):
@@ -402,16 +416,16 @@ class Module:
         self._prune(root, given, empties)
 
     @staticmethod
-    def _isempty(e) -> bool:
+    def _isempty(e: Any) -> bool:
         return not len(e) and not (e.text and e.text.strip())
 
-    def _prune(self, root, given, empties):
+    def _prune(self, root: Any, given: Set[Any], empties: Set[Any]) -> None:
         """ Removes the elements that gathering left empty, and then any of their
             parents left empty, but not milestones. Of the elements given, those
             that were empty are kept, as are those with attributes (other than
             style). Elements that gathering made, by splitting, have only copied
             attributes and go. """
-        def isgone(e):
+        def isgone(e: Any) -> bool:
             if e.tag == "ms" or not self._isempty(e) or e in empties:
                 return False
             return e not in given or not (set(e.keys()) - {"style"})
@@ -423,7 +437,7 @@ class Module:
             for e in gone:
                 self._replace(parents[e], e, "")
 
-    def _macros(self, root):
+    def _macros(self, root: Any) -> None:
         """ Enters each top level \\mdef-s block of the gathered document into the
             macro table. The walk removes them and reports those inside blocks. """
         parents = {c: p for p in root.iter() for c in p}
@@ -443,7 +457,7 @@ class Module:
                 note(err, "in \\mdef-s", self._lineof(e))
                 raise
 
-    def _defmacro(self, e):
+    def _defmacro(self, e: Any) -> None:
         name = self._attr(e, "name").strip()
         if not self._namere.fullmatch(name):
             raise ModuleError(f"Bad macro name {name!r}")
@@ -480,21 +494,21 @@ class Module:
             self.depth -= 1
 
     @staticmethod
-    def _gatherblock(root, start, end):
+    def _gatherblock(root: Any, start: Any, end: Any) -> None:
         """ Moves everything between start and end into start, removing end. Elements
             the block cuts across are split, and the part following end joins the
             element holding start, as if the block's text were not there. """
         parents = {c: p for p in root.iter() for c in p}
-        def pos(e, which):
+        def pos(e: Any, which: str) -> Any:
             return getattr(e, which + "pos", None)
-        def move(e, parent, i=None):
+        def move(e: Any, parent: Any, i: Optional[int] = None) -> None:
             parents[e].remove(e)
             if i is None:
                 parent.append(e)
             else:
                 parent.insert(i, e)
             parents[e] = e.parent = parent
-        def split(e, after):
+        def split(e: Any, after: bool) -> Any:
             """ Moves e (or what follows e if after) and later siblings into a copy
                 of e's parent inserted after it. Returns the copy. """
             p = parents[e]
@@ -557,7 +571,7 @@ class Module:
         else:
             start.tail, start.tailpos = endtext, endpos
 
-    def _walk(self, e):
+    def _walk(self, e: Any) -> None:
         """ Expands e and its contents in document order. Module milestones are
             executed and removed. """
         for k, v in e.attrib.items():
@@ -565,7 +579,7 @@ class Module:
             e.set(k, self.expand(v, pos, f"in {k} of \\{e.get('style', e.tag)}"))
         self._walkcontent(e)
 
-    def _walkcontent(self, e):
+    def _walkcontent(self, e: Any) -> None:
         kids = list(e)      # what output adds is final, so is not walked
         if e.text:
             text, frag = self._output(e.text, getattr(e, "textpos", None) or getattr(e, "pos", None))
@@ -599,7 +613,7 @@ class Module:
             if frag is not None:
                 e = self._place(e, ph, text, frag)
 
-    def _output(self, s: str, pos):
+    def _output(self, s: str, pos: Any) -> Tuple[str, Any]:
         """ Expands content text. Returns the text and, if values in it hold USFM
             markup, the text parsed as a fragment (see _fragment), else None. """
         parts = self._expandparts(s, pos)
@@ -608,7 +622,7 @@ class Module:
             return text, None
         return text, self._fragment(parts)
 
-    def _place(self, parent, ph, text, frag):
+    def _place(self, parent: Any, ph: Any, text: str, frag: Any) -> Any:
         """ Puts the parsed text frag in parent in place of the placeholder ph, or
             as its text if ph is None. Returns the element now holding what
             followed. """
@@ -621,10 +635,10 @@ class Module:
             note(err, "in output text", self._lineof(parent))
             raise
 
-    def _fragment(self, parts):
+    def _fragment(self, parts: List[Tuple[str, bool]]) -> Any:
         """ Parses the (text, is value) parts as USFM. Only values are markup.
             Returns an element holding the leading inline content then any blocks. """
-        from usfmtc import readFile
+        from usfmtc.usfm import readFile
         s = "".join(t if v else t.replace("\\", self._protect) for t, v in parts)
         try:
             doc = readFile("\\id GEN\n\\p " + s, informat="usfm",
@@ -662,7 +676,7 @@ class Module:
         return res
 
     @staticmethod
-    def _replace(parent, e, s):
+    def _replace(parent: Any, e: Any, s: str) -> None:
         """ Replaces element e with the text s """
         s += e.tail or ""
         i = list(parent).index(e)
@@ -674,7 +688,7 @@ class Module:
         parent.remove(e)
 
     @classmethod
-    def _splice(cls, parent, e, containers):
+    def _splice(cls, parent: Any, e: Any, containers: List[Any]) -> Any:
         """ Replaces block element e in parent with the contents of the expanded
             containers, as if their USFM text stood in place of e: inline content
             continues the current paragraph and block level content starts a new
@@ -683,9 +697,9 @@ class Module:
             what followed e. """
         class Cursor:
             """ An insertion point: the end of what precedes index i in el """
-            def __init__(self, el, i):
+            def __init__(self, el: Any, i: int) -> None:
                 self.el, self.i = el, i
-            def text(self, s):
+            def text(self, s: Optional[str]) -> None:
                 if not s:
                     return
                 if self.i > 0:
@@ -693,7 +707,7 @@ class Module:
                     prev.tail = (prev.tail or "") + s
                 else:
                     self.el.text = (self.el.text or "") + s
-            def add(self, c):
+            def add(self, c: Any) -> None:
                 self.el.insert(self.i, c)
                 c.parent = self.el
                 self.i += 1
@@ -732,14 +746,14 @@ class Module:
             inline.add(c)
         return inline.el
 
-    def expand(self, s: str, pos=None, where: Optional[str] = None) -> str:
+    def expand(self, s: str, pos: Any = None, where: Optional[str] = None) -> str:
         """ Expands a content string, which starts at pos in the module. If an
             expansion fails, where is the outermost context added to the error. """
         return "".join(t for t, v in self._expandparts(s, pos, where))
 
-    def _expandparts(self, s: str, pos=None, where: Optional[str] = None):
+    def _expandparts(self, s: str, pos: Any = None, where: Optional[str] = None) -> List[Tuple[str, bool]]:
         """ Expands as for expand, returning (text, is a value) parts """
-        res = []
+        res: List[Tuple[str, bool]] = []
         self.locs.append((pos, s))
         try:
             for n in self._parse(s, 0, "")[0]:
@@ -749,6 +763,7 @@ class Module:
                 try:
                     v = self._eval(n)
                     if self.listsep in v or self.pairsep in v:
+                        assert n.src is not None    # a variable or call node has its source
                         raise note(ModuleError("A list can't be output, use $join()"),
                                      f"in {self._brief(n.src)}")
                     res.append((v, True))
@@ -759,9 +774,9 @@ class Module:
             self.locs.pop()
         return res
 
-    def evaluate(self, s: str, pos=None) -> str:
+    def evaluate(self, s: str, pos: Any = None) -> str:
         """ Expands a string, which starts at pos in the module """
-        res = []
+        res: List[str] = []
         self.locs.append((pos, s))
         try:
             for n in self._parse(s, 0, "")[0]:
@@ -770,7 +785,7 @@ class Module:
             self.locs.pop()
         return "".join(res)
 
-    def _attr(self, e, name: str) -> str:
+    def _attr(self, e: Any, name: str) -> str:
         """ Evaluates attribute name of the milestone e """
         v = e.get(name, "")
         try:
@@ -787,7 +802,7 @@ class Module:
         return Line.at(pos, s.count("\n", 0, at) if at else 0)
 
     @staticmethod
-    def _lineof(e) -> Optional[int]:
+    def _lineof(e: Any) -> Optional[int]:
         return Line.at(getattr(e, "pos", None))
 
     @staticmethod
@@ -796,7 +811,7 @@ class Module:
         s = " ".join(s.split())
         return s if len(s) <= n else s[:n-1] + "…"
 
-    def _eval(self, n) -> str:
+    def _eval(self, n: Result) -> str:
         if n.isliteral():
             return n.s
         if n.isvar():
@@ -804,24 +819,29 @@ class Module:
                 try:
                     return self.getvar(self._name(n.namenodes))
                 except Exception as err:
-                    note(err, f"in {self._brief(n.src)}", self._line(n.at))
+                    note(err, f"in {self._brief(n.src or n.s)}", self._line(n.at))
                     raise
             if self._findvar(n.s) is None:
-                return n.src                # not a variable, so literal
+                return n.src or n.s         # not a variable, so literal
             return self.getvar(n.s)
+        assert isinstance(n, _Call)
         name = n.name
         try:
             if n.namenodes is not None:
                 name = self._name(n.namenodes)
                 if name not in self.functions and name not in self.macros:
                     raise ModuleError(f"No function or macro ${name}")
+            if name in self.macros:     # a macro's arguments are always strings
+                return self._callmacro(name, ["".join(self._eval(x) for x in a) for a in n.args],
+                                       self._line(n.at))
             fn = self.functions.get(name, None)
+            if fn is None:
+                raise ModuleError(f"No function or macro ${name}")
+            args: List[Any]
             if getattr(fn, "_modulelazy", False):
                 args = [lambda a=a: "".join(self._eval(x) for x in a) for a in n.args]
             else:
                 args = ["".join(self._eval(x) for x in a) for a in n.args]
-            if name in self.macros:
-                return self._callmacro(name, args, self._line(n.at))
             try:
                 inspect.signature(fn).bind(*args)
             except TypeError:
@@ -835,23 +855,23 @@ class Module:
             elif getattr(err, "__notes__", None):
                 ctx = f"in ${name}"
             else:
-                ctx = f"in {self._brief(n.src)}"
+                ctx = f"in {self._brief(n.src or n.s)}"
             note(err, ctx, self._line(n.at))
             raise
 
-    def _name(self, nodes) -> str:
+    def _name(self, nodes: List[Result]) -> str:
         """ Evaluates the contents of ${...} as a name """
         name = "".join(self._eval(x) for x in nodes).strip()
         if not self._namere.fullmatch(name):
             raise ModuleError(f"Bad name {name!r}")
         return name
 
-    def _parse(self, s: str, i: int, stops: str):
+    def _parse(self, s: str, i: int, stops: str) -> Tuple[List[Result], int]:
         """ Parses s from i until an unquoted character in stops (or the end).
             Returns (nodes, index of the stop character). """
-        nodes = []
-        text = []
-        def flush():
+        nodes: List[Result] = []
+        text: List[str] = []
+        def flush() -> None:
             if text:
                 nodes.append(Result("".join(text)))
                 text.clear()
@@ -889,6 +909,7 @@ class Module:
                     i += 1
                     continue
                 flush()
+                node: Result
                 if s[j+1:j+2] == "(":
                     node, i = self._parsecall(s, s[i+1:j+1], i, j+2)
                 else:
@@ -913,9 +934,9 @@ class Module:
         flush()
         return nodes, i
 
-    def _parsecall(self, s: str, name: str, start: int, i: int):
+    def _parsecall(self, s: str, name: str, start: int, i: int) -> Tuple[_Call, int]:
         """ Parses the argument list of a call; i is just after the '('. """
-        args = []
+        args: List[List[Result]] = []
         if (m := re.compile(r"\s*\)").match(s, i)):
             return _Call(name, args, start, s[start:m.end()]), m.end()
         while True:
@@ -928,7 +949,7 @@ class Module:
                 return _Call(name, args, start, s[start:i]), i
 
     @staticmethod
-    def _stripws(arg):
+    def _stripws(arg: List[Result]) -> List[Result]:
         """ Whitespace around an argument is insignificant """
         if arg:
             arg[0] = arg[0].lstrip()
@@ -954,8 +975,8 @@ class Module:
             raise ModuleError(f"No value for ${name}" + (f" in {lang}" if lang != "*" else ""))
         return default
 
-    def _runblock(self, e, bindings: Optional[Dict[str, Union[str, Dict[str, str]]]] = None,
-                  chain: bool = True):
+    def _runblock(self, e: Any, bindings: Optional[Mapping[str, Union[str, Dict[str, str]]]] = None,
+                  chain: bool = True) -> Any:
         """ Returns an expanded copy of the contents of block e, leaving e unchanged.
             Blocks run in the current frame. Given bindings (a macro call), the
             expansion runs in a new frame holding them, chained to the current
@@ -972,7 +993,7 @@ class Module:
             self.frames = saved
         return res
 
-    def _usfm(self, e) -> str:
+    def _usfm(self, e: Any) -> str:
         """ Returns the contents of e as USFM text """
         root = e.__class__("usx", {"version": "3.1"})
         # inline content before any block goes in an unmarked para, which ends the line
@@ -988,7 +1009,7 @@ class Module:
         usx2usfm(res, root, grammar=getattr(self.doc, "grammar", None))
         return re.sub(r"\s*\n\s*", "\n", res.getvalue())    # line breaks are just spaces
 
-    def setvar(self, name: str, value: str, lang: str = "*"):
+    def setvar(self, name: str, value: str, lang: str = "*") -> None:
         """ Writes a variable. If the name is bound in a non-global frame, the write
             goes to the innermost frame, else to global. """
         if any(name in f for f in self.frames[1:]):
@@ -1010,7 +1031,7 @@ class Module:
             raise ModuleError(f"No reference environment for language {lang}")
         return env
 
-    def _project(self, product: Optional[str]):
+    def _project(self, product: Optional[str]) -> "Project":
         """ The project to take a reference's scripture from: the module's project,
             or the one for the reference's product, e.g. en+BSB """
         if not product:
@@ -1022,7 +1043,7 @@ class Module:
             raise ModuleError(f"No project for {product}")
         return res
 
-    def _vrs(self):
+    def _vrs(self) -> "Versification":
         """ The module's versification, named by $VRS: a bundled name or a .vrs
             file, relative to the module's file. Without it, the versification
             of the module's project, else eng. """
@@ -1040,7 +1061,7 @@ class Module:
             raise ModuleError(f"Unknown versification {name}")
         return res
 
-    def _torefs(self, r, project):
+    def _torefs(self, r: Union[Ref, RefRange], project: "Project") -> Tuple[Any, Union[Ref, RefRange], Optional["Versification"]]:
         """ The scripture for ref r, in $VRS, in project: its doc and r in the
             project's versification, and that versification if it differs """
         doc = project.books.getusx(r.first.book)
@@ -1055,13 +1076,14 @@ class Module:
         return doc, vrs.remap(RefRange(r.first.start(), r.last.end()), pvrs), pvrs
 
     @staticmethod
-    def _cat(doc, e) -> str:
+    def _cat(doc: Any, e: Any) -> str:
         """ The marker category of paragraph e in doc, else "" """
         if e.tag != "para" or doc.grammar is None:
             return ""
-        return doc.grammar.marker_categories.get(e.get("style", ""), "")
+        res: str = doc.grammar.marker_categories.get(e.get("style", ""), "")
+        return res
 
-    def _reversify(self, doc, r, pvrs):
+    def _reversify(self, doc: Any, r: Union[Ref, RefRange], pvrs: "Versification") -> None:
         """ Changes the fragment doc, for ref r in versification pvrs, into the
             module's versification. reversify needs the chapter the fragment
             starts in, so it gets one for the while if it doesn't start with one;
@@ -1083,7 +1105,7 @@ class Module:
                 if not verses or (n == 0 and not re.match(r"1\b", verses[0].get("number", ""))):
                     root.remove(kids[i])
 
-    def _refs(self, ref: str, env: Environment) -> RefList:
+    def _refs(self, ref: str, env: Optional[Environment]) -> RefList:
         """ Parses a reference list, which may use the local book names of env,
             in the module's versification """
         refs = RefList(ref, env=env, versification=self._vrs())
@@ -1096,17 +1118,17 @@ class Module:
         return self._refs(ref, env).str(env=env, level=level)
 
     @modulefn("a")
-    def fn_a(self, ref, lang=None):
+    def fn_a(self, ref: str, lang: Optional[str] = None) -> str:
         """ $a(ref, [lang]): abbreviated localised form of a reference """
         return self._localref(ref, 0, lang)
 
     @modulefn("s")
-    def fn_s(self, ref, lang=None):
+    def fn_s(self, ref: str, lang: Optional[str] = None) -> str:
         """ $s(ref, [lang]): short localised form of a reference """
         return self._localref(ref, 1, lang)
 
     @modulefn("")
-    def fn_refform(self, ref, lang=None):
+    def fn_refform(self, ref: str, lang: Optional[str] = None) -> str:
         """ $(ref, [lang]): the reference in the form $refform gives: a, s or l
             (default s) """
         form = self.getvar("refform", self._lang(lang), "").strip() or "s"
@@ -1116,12 +1138,12 @@ class Module:
         return self._localref(ref, level, lang)
 
     @modulefn("l")
-    def fn_l(self, ref, lang=None):
+    def fn_l(self, ref: str, lang: Optional[str] = None) -> str:
         """ $l(ref, [lang]): long localised form of a reference """
         return self._localref(ref, 2, lang)
 
     @modulefn("r")
-    def fn_r(self, ref, path=None, lang=None):
+    def fn_r(self, ref: str, path: Optional[str] = None, lang: Optional[str] = None) -> str:
         """ $r(ref, [path], [lang]): the canonical form of a reference list, which
             may use local book names, or the part of it that path selects """
         refs = self._refs(ref, self._env(lang))
@@ -1134,6 +1156,7 @@ class Module:
             0, negative from the end), first or last chooses a range; on a range,
             first or last chooses its start or end reference; book, chapter or
             verse gives that part of a reference, of the end of a range or list. """
+        cur: Any
         cur, depth = refs, 0        # depth: 0 list, 1 range, 2 reference, 3 part
         for p in (x.strip() for x in path.split(".")):
             if not p:
@@ -1162,10 +1185,11 @@ class Module:
                 cur, depth = cur[i], 1
             else:
                 raise ModuleError(f"Bad part {p!r} in $r path {path!r}")
-        return cur if depth == 3 else cur.str()
+        res: str = cur if depth == 3 else cur.str()
+        return res
 
     @modulefn("sub")
-    def fn_sub(self, s, regex, repl):
+    def fn_sub(self, s: str, regex: str, repl: str) -> str:
         """ $sub(string, regex, replacement): as Python's re.sub. A backslash is
             written \\\\ in USFM. """
         try:
@@ -1174,7 +1198,7 @@ class Module:
             raise ModuleError(f"Bad regex or replacement in $sub: {err}")
 
     @modulefn("match")
-    def fn_match(self, s, regex):
+    def fn_match(self, s: str, regex: str) -> str:
         """ $match(string, regex): searches string, as Python's re.search. Without
             groups in regex, gives 1 or 0. With groups, gives the list of the whole
             match then each group, so item n is group n, or the empty list if there
@@ -1191,12 +1215,12 @@ class Module:
         return self._list(g or "" for g in (m.group(0),) + m.groups())
 
     @modulefn("e")
-    def fn_e(self, s):
+    def fn_e(self, s: str) -> str:
         """ $e(string): expands string, such as the contents of a quoted literal """
         return self.evaluate(s)
 
     @modulefn("get")
-    def fn_get(self, name, lang=None, default=None):
+    def fn_get(self, name: str, lang: Optional[str] = None, default: Optional[str] = None) -> str:
         """ $get(name, [lang], [default]): reads a variable """
         return self.getvar(name, lang or "*", default)
 
@@ -1204,7 +1228,7 @@ class Module:
         """ The items of a list. The empty string is the empty list. """
         return s.split(self.listsep) if s else []
 
-    def _list(self, items) -> str:
+    def _list(self, items: Iterable[str]) -> str:
         return self.listsep.join(items)
 
     def _isdict(self, items: List[str]) -> bool:
@@ -1222,34 +1246,34 @@ class Module:
             raise ModuleError(f"${fn} needs a number, not {s!r}")
 
     @modulefn("list")
-    def fn_list(self, *args):
+    def fn_list(self, *args: str) -> str:
         """ $list(item, ...): a list of the items, splicing in the items of lists """
         return self._list(i for a in args for i in self._items(a))
 
     @modulefn("split")
-    def fn_split(self, s, delim=","):
+    def fn_split(self, s: str, delim: str = ",") -> str:
         """ $split(string, [delimiter]): a list of the parts of string """
         if not delim:
             raise ModuleError("$split has an empty delimiter")
         return self._list(s.split(delim)) if s else ""
 
     @modulefn("join")
-    def fn_join(self, joiner, *args):
+    def fn_join(self, joiner: str, *args: str) -> str:
         """ $join(joiner, item, ...): the items, and the items of lists, joined """
         return joiner.join(i for a in args for i in self._items(a))
 
     @modulefn("strip")
-    def fn_strip(self, s):
+    def fn_strip(self, s: str) -> str:
         """ $strip(list): strips whitespace from each item """
         return self._list(i.strip() for i in self._items(s))
 
     @modulefn("len")
-    def fn_len(self, s):
+    def fn_len(self, s: str) -> str:
         """ $len(list): the number of items in a list or dict """
         return str(len(self._items(s)))
 
     @modulefn("range")
-    def fn_range(self, *args):
+    def fn_range(self, *args: str) -> str:
         """ $range([first], last, [step]): a list of the numbers from first (0) up
             to but not including last """
         if not 1 <= len(args) <= 3:
@@ -1260,10 +1284,10 @@ class Module:
         return self._list(str(i) for i in range(*vals))
 
     @modulefn("dict")
-    def fn_dict(self, keys, values=None):
+    def fn_dict(self, keystr: str, values: Optional[str] = None) -> str:
         """ $dict(list, [values]): a dict from a list of key, value, key, value...
             or from a list of keys and a list of values or a single value for all """
-        keys = self._items(keys)
+        keys = self._items(keystr)
         if values is None:
             if len(keys) % 2:
                 raise ModuleError("$dict needs a value for each key")
@@ -1277,7 +1301,7 @@ class Module:
         return self._list(k + self.pairsep + v for k, v in zip(keys, vals))
 
     @modulefn("iget")
-    def fn_iget(self, value, index, default=None):
+    def fn_iget(self, value: str, index: str, default: Optional[str] = None) -> str:
         """ $iget(list, index, [default]): the item at a 0 based index in a list, or
             with a key in a dict """
         items = self._items(value)
@@ -1296,14 +1320,14 @@ class Module:
     _numre = re.compile(r"\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*")
     _falses = ("", "0", "f", "false", "n", "no")
 
-    def _num(self, s: str):
+    def _num(self, s: str) -> Optional[Union[int, float]]:
         """ The number s holds, or None """
         if not self._numre.fullmatch(s):
             return None
         return float(s) if "." in s else int(s)
 
     @staticmethod
-    def _numstr(v) -> str:
+    def _numstr(v: Union[int, float]) -> str:
         """ The shortest form of a number: 4/2 is 2 """
         if isinstance(v, float) and v.is_integer():
             v = int(v)
@@ -1314,22 +1338,25 @@ class Module:
         """ Whether a condition is true: anything but empty, 0, f, false, n, no """
         return s.strip().lower() not in cls._falses
 
-    def _natkey(self, s: str):
+    def _natkey(self, s: str) -> List[Tuple[int, int, str]]:
         """ Natural ordering: runs of digits compare as numbers """
         return [(0, int(r), "") if r.isdigit() else (1, 0, r) for r in re.split(r"(\d+)", s) if r]
 
     def _compare(self, a: str, b: str) -> int:
         na, nb = self._num(a), self._num(b)
+        ka: Any
+        kb: Any
         ka, kb = (na, nb) if na is not None and nb is not None else (self._natkey(a), self._natkey(b))
-        return (ka > kb) - (ka < kb)
+        res: int = (ka > kb) - (ka < kb)
+        return res
 
-    _comparisons = {"<": lambda c: c < 0, ">": lambda c: c > 0, "=": lambda c: c == 0,
+    _comparisons: Dict[str, Callable[[int], bool]] = {"<": lambda c: c < 0, ">": lambda c: c > 0, "=": lambda c: c == 0,
                     "!=": lambda c: c != 0}
-    _arith = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
+    _arith: Dict[str, Callable[[Union[int, float], Union[int, float]], Union[int, float]]] = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
               "/": lambda a, b: a / b, "//": lambda a, b: a // b, "%": lambda a, b: a % b}
 
     @modulefn("op")
-    def fn_op(self, op, *vals):
+    def fn_op(self, op: str, *vals: str) -> str:
         """ $op(op, val, ...): applies op to the values. Arithmetic (+ - * / // %)
             reduces across them, comparisons (< > = !=) take two. """
         op = op.strip()
@@ -1347,19 +1374,20 @@ class Module:
         if op == "+" and None in nums:
             return "".join(vals)
         if op == "*" and nums[0] is None:
-            if None in nums[1:] or any(isinstance(n, float) or n < 0 for n in nums[1:]):
+            counts = [n for n in nums[1:] if isinstance(n, int) and n >= 0]
+            if len(counts) != len(nums) - 1:
                 raise ModuleError(f"$op(*) repeats a string a whole number of times")
             count = 1
-            for n in nums[1:]:
-                count *= n
+            for c in counts:
+                count *= c
             if self.listsep in vals[0]:
                 return self._list(self._items(vals[0]) * count)
             return vals[0] * count
         if None in nums:
             bad = vals[nums.index(None)]
             raise ModuleError(f"$op({op}) needs numbers, not {bad!r}")
-        res = nums[0]
-        for n in nums[1:]:
+        res = cast(Union[int, float], nums[0])              # no None in nums, from the check above
+        for n in cast(List[Union[int, float]], nums[1:]):
             try:
                 res = self._arith[op](res, n)
             except ZeroDivisionError:
@@ -1367,27 +1395,28 @@ class Module:
         return self._numstr(res)
 
     @modulefn("bool")
-    def fn_bool(self, val):
+    def fn_bool(self, val: str) -> str:
         """ $bool(val): 0 if val is false (see _truth), else 1 """
         return "1" if self._truth(val) else "0"
 
     @modulefn("not")
-    def fn_not(self, cond):
+    def fn_not(self, cond: str) -> str:
         """ $not(cond): 1 if cond is false, else 0 """
         return "0" if self._truth(cond) else "1"
 
     @modulefn("and", lazy=True)
-    def fn_and(self, *conds):
+    def fn_and(self, *conds: Callable[[], str]) -> str:
         """ $and(cond, ...): 1 if all the conditions are true. Stops at the first false one. """
         return "1" if all(self._truth(c()) for c in conds) else "0"
 
     @modulefn("or", lazy=True)
-    def fn_or(self, *conds):
+    def fn_or(self, *conds: Callable[[], str]) -> str:
         """ $or(cond, ...): 1 if any condition is true. Stops at the first true one. """
         return "1" if any(self._truth(c()) for c in conds) else "0"
 
     @modulefn("if", lazy=True)
-    def fn_if(self, cond, then, otherwise=None):
+    def fn_if(self, cond: Callable[[], str], then: Callable[[], str],
+              otherwise: Optional[Callable[[], str]] = None) -> str:
         """ $if(cond, then, [else]): then if cond is true, else the else value. Only
             the value chosen is evaluated. """
         if self._truth(cond()):
@@ -1395,7 +1424,7 @@ class Module:
         return otherwise() if otherwise is not None else ""
 
     @modulefn("rall")
-    def fn_rall(self, ref, level=None):
+    def fn_rall(self, ref: str, level: Optional[str] = None) -> str:
         """ $rall(ref, [level]): a list of the books (b), chapters (c) or verses (v)
             in a canonical ref list, or with no level its ranges. Partial books
             and chapters stay as ranges. """
@@ -1416,7 +1445,7 @@ class Module:
         return cls._quotedre.sub(lambda m: m.group(1) or "", s)
 
     @modulefn("ldml")
-    def fn_ldml(self, path, lang=None):
+    def fn_ldml(self, path: str, lang: Optional[str] = None) -> str:
         """ $ldml(path, [lang]): the text of the element at path (with no whitespace
             outside quotes) in the flattened LDML for lang (default $LANG) """
         from usfmtc.ldml import getFlatLdml
@@ -1440,11 +1469,11 @@ class Module:
         return (e.text or "").strip()
 
     @modulefn("reftext")
-    def fn_reftext(self, ref):
+    def fn_reftext(self, ref: str) -> str:
         """ $reftext(ref): the plain text of the scripture of a reference list, read
             in $LANG. It comes from the module's project, or from the project of a
             reference's product. """
-        res = []
+        res: List[str] = []
         for r in self._refs(ref, self._env(None)):
             doc, pr, pvrs = self._torefs(r, self._project(r.first.product))
             res.append(doc.gettext(pr))
@@ -1456,13 +1485,13 @@ class Module:
     # to keep throughout (none of them for "none"). missing is what a reference to
     # a book, chapter or verse that is not in the project gives: an error, or
     # nothing (ignore)
-    _refsettings = {"intro": False, "headings": False, "chapters": True, "verses": True,
+    _refsettings: Dict[str, Any] = {"intro": False, "headings": False, "chapters": True, "verses": True,
                     "notes": set(), "milestones": set(), "autosubverse": False,
                     "missing": "error"}
     _missingvals = ("error", "ignore")
 
     @staticmethod
-    def _mkrset(v: str):
+    def _mkrset(v: str) -> Union[Literal[True], Set[str]]:
         """ A setting listing markers: true for all of them, false or empty for
             none. (Only the words, since f is a marker.) """
         v = v.strip()
@@ -1473,7 +1502,7 @@ class Module:
         return set(v.split())
 
     @staticmethod
-    def _headingset(v: str):
+    def _headingset(v: str) -> Union[bool, Set[str]]:
         """ The headings setting: true or false, else the heading markers to keep, with
             none for "none" """
         v = v.strip()
@@ -1484,7 +1513,7 @@ class Module:
         return set(v.split())
 
     @modulems("mrefconfig")
-    def ms_mrefconfig(self, e):
+    def ms_mrefconfig(self, e: Any) -> None:
         """ \\mrefconfig|name="configid" settings\\*: defines the settings of a
             config for \\mref. Settings not given take their defaults. """
         name = self._attr(e, "name").strip() or "default"
@@ -1506,7 +1535,7 @@ class Module:
         self.refconfigs[name] = conf
 
     @modulems("mref")
-    def ms_mref(self, e):
+    def ms_mref(self, e: Any) -> List[Any]:
         """ \\mref|ref="refs" [config="configid"] [lang="tag"]\\*: inserts the
             scripture of refs, read in lang (default $LANG), from the module's
             project or the projects of their products. Its $ are not expanded. """
@@ -1517,8 +1546,8 @@ class Module:
         conf = self.refconfigs.get(cname, None)
         if conf is None:
             raise ModuleError(f"No \\mrefconfig {cname}")
-        res = []
-        last = None         # the project and book of the previous ref
+        res: List[Any] = []
+        last: Optional[Tuple["Project", Optional[str]]] = None         # the project and book of the previous ref
         for r in self._refs(ref, self._env(self._attr(e, "lang").strip() or None)):
             project = self._project(r.first.product)
             if conf["missing"] == "ignore" and project.books.getusx(r.first.book) is None:
@@ -1542,7 +1571,7 @@ class Module:
             res.append(self._filterrefs(sub, conf))
         return res
 
-    def _versepara(self, doc, ref, letter, e, atend=False):
+    def _versepara(self, doc: Any, ref: Ref, letter: str, e: Any, atend: bool = False) -> Tuple[Any, Any, Any]:
         """ The top level paragraph of doc holding ref's verse, that verse, and
             the paragraph that is the verse's nth (letter a is the first). The
             first is the one holding the verse; each verse paragraph after it
@@ -1551,6 +1580,7 @@ class Module:
             in doc, or the last if atend: the passage may have no \\c to tell
             chapters apart. If the verse has too few paragraphs, warns, for
             \\mref e, and gives None for the nth (the whole verse). """
+        assert ref.verse is not None    # callers check it
         kids = list(doc.getroot())
         found = [(i, v) for i, k in enumerate(kids) if k.tag == "para"
                     for v in k.iter("verse") if self._vnums(v)[0] <= ref.verse <= self._vnums(v)[1]]
@@ -1573,29 +1603,29 @@ class Module:
         return kids[start], verse, paras[n]
 
     @staticmethod
-    def _vnums(v):
+    def _vnums(v: Any) -> Tuple[int, int]:
         """ The first and last verse of a verse element's number """
         nums = [int(x) for x in re.findall(r"\d+", v.get("number", ""))[:2]] or [0]
         return nums[0], nums[-1]
 
     @staticmethod
-    def _startsverse(p) -> bool:
+    def _startsverse(p: Any) -> bool:
         """ Whether paragraph p starts with a verse """
-        return not (p.text or "").strip() and len(p) and p[0].tag == "verse"
+        return not (p.text or "").strip() and len(p) > 0 and p[0].tag == "verse"
 
-    def _subverses(self, doc, r, e):
+    def _subverses(self, doc: Any, r: Union[Ref, RefRange], e: Any) -> None:
         """ autosubverse: cuts the passage doc of ref r down to the paragraphs its
             verse letters name: 7b is the second paragraph of verse 7. A range
             ending at 7b ends after it, and one starting at 7c starts there, which
             then begins with verse 7's number and vid. """
         root = doc.getroot()
         last, first = r.last, r.first
-        if getattr(last, "subverse", None) and last.verse is not None:
+        if last.subverse and last.verse is not None:
             _, _, endp = self._versepara(doc, last, last.subverse, e, atend=True)
             if endp is not None:
                 for k in list(root)[list(root).index(endp)+1:]:
                     root.remove(k)
-        if getattr(first, "subverse", None) and first.verse is not None and first.subverse > "a":
+        if first.subverse and first.verse is not None and first.subverse > "a":
             vp, v, startp = self._versepara(doc, first, first.subverse, e)
             if startp is None or startp is vp:
                 return
@@ -1612,12 +1642,12 @@ class Module:
                     startp.set(a, vp.get(a))
 
     @classmethod
-    def _isblock(cls, e) -> bool:
+    def _isblock(cls, e: Any) -> bool:
         """ Whether e goes between paragraphs: a block or a \\vid milestone """
         return e.tag in cls._blocktags or (e.tag == "ms" and e.get("style") == "vid")
 
     @staticmethod
-    def _forcevid(root, p):
+    def _forcevid(root: Any, p: Any) -> None:
         """ Puts an explicit \\vid milestone before p, which starts an \\mref, in place
             of p's vid and occ, so that it is always written """
         attrs = {"style": "vid", "ref": p.attrib.pop("vid")}
@@ -1627,14 +1657,15 @@ class Module:
         root.insert(list(root).index(p), p.__class__("ms", attrs, parent=root))
 
     @staticmethod
-    def _seth(p, project, book, level):
+    def _seth(p: Any, project: "Project", book: Optional[str], level: int) -> None:
         """ Gives the paragraph p with the passage's vid the running header (h) of
             its book, as the project the scripture comes from names it at level """
+        assert book is not None     # a passage's reference has a book
         name = project.refenv.localbook(book, level)
         if name and name != book:
             p.set("h", name)
 
-    def _setocc(self, doc, r):
+    def _setocc(self, doc: Any, r: Union[Ref, RefRange]) -> Any:
         """ Marks the passage's \\vid with occ="n" when it has verses the module has
             already given, so that each of its verses has an occurrence of its own.
             The first occurrence has no occ. A passage starting at a chapter has no
@@ -1669,7 +1700,7 @@ class Module:
         return vidp
 
     @staticmethod
-    def _chaptervids(root):
+    def _chaptervids(root: Any) -> None:
         """ Without its chapters, a passage needs a vid where each starts, on the
             first paragraph with a verse after it, else the verse numbers that
             follow would be taken as the previous chapter's. It has the passage's
@@ -1689,7 +1720,7 @@ class Module:
                             p.set("occ", occ)
                     break
 
-    def _filterrefs(self, doc, conf):
+    def _filterrefs(self, doc: Any, conf: Dict[str, Any]) -> Any:
         """ The root of a document from getrefs, without what conf leaves out """
         root = doc.getroot()
         if not conf["chapters"]:
@@ -1713,7 +1744,7 @@ class Module:
                 if self._cat(doc, c) == "sectionpara" and c.find(".//verse") is None \
                         and c.get("style", "") not in hs:
                     root.remove(c)
-        def keep(mkrs, el):
+        def keep(mkrs: Union[Literal[True], Set[str]], el: Any) -> bool:
             return mkrs is True or el.get("style", "") in mkrs
         for el in list(root.iter()):
             if el is root or el.parent is None:
@@ -1725,7 +1756,7 @@ class Module:
                 self._replace(el.parent, el, "")
         return root
 
-    def _target(self, e):
+    def _target(self, e: Any) -> Tuple[str, str]:
         """ The var and lang (default "*") of an assigning milestone """
         name = self._attr(e, "var").strip()
         if not name:
@@ -1733,31 +1764,31 @@ class Module:
         return name, self._attr(e, "lang").strip() or "*"
 
     @modulems("mlet")
-    def ms_mlet(self, e):
+    def ms_mlet(self, e: Any) -> None:
         """ \\mlet|var="name" val="value" [lang="tag"]\\*: assignment """
         name, lang = self._target(e)
         self.setvar(name, self._attr(e, "val"), lang)
 
     @modulems("mlet-s", end="mlet-e")
-    def ms_mlet_s(self, e):
+    def ms_mlet_s(self, e: Any) -> None:
         """ \\mlet-s|var="name" [lang="tag"]\\*..\\mlet-e\\*: assigns the expanded
             contents of the block, as USFM text """
         name, lang = self._target(e)
         self.setvar(name, self._usfm(self._runblock(e)).strip(), lang)
 
     @modulems("miset")
-    def ms_miset(self, e):
+    def ms_miset(self, e: Any) -> None:
         """ \\miset|var="name" index="i" val="value" [lang="tag"]\\*: sets item i of
             a list, or key i of a dict, adding it if it is missing """
         self._iset(e, self._attr(e, "val"))
 
     @modulems("miset-s", end="miset-e")
-    def ms_miset_s(self, e):
+    def ms_miset_s(self, e: Any) -> None:
         """ \\miset-s|var="name" index="i" [lang="tag"]\\*..\\miset-e\\*: sets the item
             to the expanded contents of the block, as USFM text """
         self._iset(e, self._usfm(self._runblock(e)).strip())
 
-    def _iset(self, e, value: str):
+    def _iset(self, e: Any, value: str) -> None:
         style = e.get("style")
         name, lang = self._target(e)
         index = self._attr(e, "index").strip()
@@ -1787,14 +1818,14 @@ class Module:
         self.setvar(name, self._list(items), lang)
 
     @modulems("mdef-s", end="mdef-e")
-    def ms_mdef_s(self, e):
+    def ms_mdef_s(self, e: Any) -> None:
         """ \\mdef-s|name="name" args="a, b, rest…"\\*..\\mdef-e\\*: defines the macro
             $name. Top level ones are entered before the walk and removed here. """
         if e not in self.topdefs:
             raise ModuleError("\\mdef-s must be at the top level")
 
     @modulems("mif-s", end="mif-e", middle="melse")
-    def ms_mif_s(self, e):
+    def ms_mif_s(self, e: Any) -> List[Any]:
         """ \\mif-s|cond="cond"\\*..[\\melse\\*..]\\mif-e\\*: expands the block if
             cond is true, else what follows \\melse """
         cond = self._truth(self._attr(e, "cond"))
@@ -1806,12 +1837,12 @@ class Module:
         return []
 
     @modulems("melse")
-    def ms_melse(self, e):
+    def ms_melse(self, e: Any) -> str:
         """ \\melse\\*: the else part of a true \\mif-s, which is dropped, or a
             stray one, already reported """
         return ""
 
-    def _blockiter(self, e):
+    def _blockiter(self, e: Any) -> Iterator[Any]:
         """ Iterates the contents of block e, without going into the blocks in it """
         for c in e:
             yield c
@@ -1819,7 +1850,7 @@ class Module:
                 yield from self._blockiter(c)
 
     @modulems("mfor-s", end="mfor-e")
-    def ms_mfor_s(self, e):
+    def ms_mfor_s(self, e: Any) -> List[Any]:
         """ \\mfor-s|var="name" list="list" [slice="slice"] [index="name"]\\*..\\mfor-e\\*:
             expands the block once for each item in list, with var bound to the
             item, and index (if given) to its 0 based position, in the enclosing

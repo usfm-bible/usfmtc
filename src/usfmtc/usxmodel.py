@@ -2,10 +2,21 @@
 import re
 from dataclasses import dataclass
 from usfmtc.xmlutils import isempty, ParentElement
-from usfmtc.usfmparser import Grammar, WS
+from usfmtc.usfmparser import Grammar, WS, Pos
 from usfmtc.reference import Ref, RefRange, _MarkerRef
 import xml.etree.ElementTree as et
-from typing import Optional, Dict, List, Any, Tuple, Type, Union
+import logging
+from typing import TYPE_CHECKING, Optional, Dict, List, Any, Tuple, Type, Union, Callable, Iterator, Generator, \
+                    Sequence, cast
+if TYPE_CHECKING:
+    from usfmtc.usfm import USX
+    from usfmtc.usxcursor import USXCursor
+    from usfmtc.versification import Versification
+
+logger = logging.getLogger(__name__)
+
+_ElTest = Callable[[ParentElement], bool]       # a test on an element
+_GrammarArg = Union[Grammar, Type[Grammar], None]   # the class does for its default categories
 
 # This should be read from usx.rng
 allpartypes = {
@@ -16,10 +27,12 @@ allpartypes = {
 
 partypes = {e: k for k, v in allpartypes.items() for e in v.split()}
 
-def _addvids(lastp, endp, base, v, endv, atend=False):
+def _addvids(lastp: Optional[ParentElement], endp: ParentElement, base: Optional[ParentElement], v: str,
+             endv: ParentElement, atend: bool = False) -> ParentElement:
+    assert lastp is not None
     res = lastp
     lastp = lastp.getnext()
-    pending = []
+    pending: List[ParentElement] = []
     while lastp is not None:
         if lastp.tag == "chapter":
             break
@@ -28,8 +41,8 @@ def _addvids(lastp, endp, base, v, endv, atend=False):
                 break
             lastp = lastp.getnext()
             continue
-        if lastp.tag == 'para' and partypes.get(lastp.get('style', None), None) in ("Section", "NonVerse") \
-                or (not len(lastp) and (lastp.text is None or lastp.text.strip(WS) == "")):
+        if (lastp.tag == 'para' and partypes.get(lastp.get('style', None), None) in ("Section", "NonVerse")  # type: ignore[arg-type, operator]  # None finds nothing
+                or (not len(lastp) and (lastp.text is None or lastp.text.strip(WS) == ""))):
             pending.append(lastp)
         elif id(lastp) != id(endp) or atend or endp[0].tag != "verse" or (endp.text is not None and endp.text.strip(WS) != ""):
             for p in pending:
@@ -98,22 +111,22 @@ def _addmsvids(root: et.Element) -> None:
             if b is not None and b.tag in _vidblocks and len(b) and b[0] is e and isempty(b.text):
                 _setvid(b, *ctx)    # the \vid starts this block
 
-def addesids(root, force=False):
-    lastv = None
+def addesids(root: ParentElement, force: bool = False) -> Optional[ParentElement]:
+    lastv: Optional[ParentElement] = None
     if root.get('version', None) is None:
         root.set('version', '3.0')
     bkel = root.find('./book')
     if bkel is None:
-        return
+        return None
     bk = bkel.get('code', 'UNK').upper()
     bkel.set('code', bk)
-    currchap = 0
-    lastp = None
-    lastev = None
-    for v in list(root.iter()):
+    currchap: Union[int, str, None] = 0
+    lastp: Optional[ParentElement] = None
+    lastev: Optional[ParentElement] = None
+    for v in cast("List[ParentElement]", list(root.iter())):     # all ParentElements
         if v.tag == "chapter":
             currchap = v.get('number')
-            currverse = 0
+            currverse: Union[int, str, None] = 0
             v.set('sid', "{} {}".format(bk, currchap))
             continue
         elif v.tag == "para":
@@ -138,21 +151,24 @@ def addesids(root, force=False):
             lastev = None
         else:
             pv = v.getparent()
+            assert pv is not None
             ev = pv.makeelement('verse', {'eid': eid or ""})
             pl = lastv.getparent()
             if id(pv) == id(pl):
                 v.addprevious(ev) 
             else:
+                assert eid is not None      # every verse got a sid above
                 endp = _addvids(pl, pv, v, eid, ev)
         lastv = v
     if lastv is not None and lastp is not None:
         eid = lastv.get('sid', None)
         ev = lastv.makeelement('verse', {'eid': eid or ''})
+        assert eid is not None
         _addvids(lastv.getparent(), lastp, None, eid, ev, atend=True)
     _addmsvids(root)
 
-    lastc = None
-    for c in root.findall('.//chapter'):
+    lastc: Optional[ParentElement] = None
+    for c in cast("List[ParentElement]", root.findall('.//chapter')):
         if lastc is not None:
             cel = c.makeelement('chapter', {'eid': lastc.get('sid', '')})
             c.addprevious(cel)
@@ -162,31 +178,32 @@ def addesids(root, force=False):
     return root
 
 class RefPos:
-    def __init__(self, pos, ref):
-        self.l = pos.l if pos is not None else 0
-        self.c = pos.c if pos is not None else 0
-        self.kw = pos.kw if pos is not None else {}
+    def __init__(self, pos: "Pos | RefPos | None", ref: Optional[Ref]) -> None:
+        self.l: int = pos.l if pos is not None else 0
+        self.c: int = pos.c if pos is not None else 0
+        self.kw: Dict[str, Any] = pos.kw if pos is not None else {}
         self.ref = ref
 
-def addorncv(root, grammar=None, curr=None, factory=ParentElement):
+def addorncv(root: ParentElement, grammar: _GrammarArg = None, curr: Optional[Ref] = None,
+             factory: Type[ParentElement] = ParentElement) -> Dict[Ref, Ref]:
     if grammar is None:
         grammar = Grammar
 
-    def istype(s, t):
+    def istype(s: str, t: Union[str, Sequence[str]]) -> bool:
         if isinstance(t, str):
             t = [t]
         return grammar.marker_categories.get(s, "") in t
 
-    def _addorncv_hierarchy(e, curr):
-        e.pos = RefPos(e.pos, curr)
+    def _addorncv_hierarchy(e: ParentElement, curr: Optional[Ref]) -> None:
+        e.pos = RefPos(e.pos, curr)     # type: ignore[assignment]  # a RefPos stands in for the Pos
         for c in e:
             _addorncv_hierarchy(c, curr)
 
-    def get_ref(bk, currc, currv):
+    def get_ref(bk: str, currc: Optional[int], currv: Union[str, int, None]) -> Ref:
         try:
             curr = Ref(f"{bk} {currc}:{currv}")
         except SyntaxError:
-            currv = re.sub(r"[^0-9-]", "", currv)
+            currv = re.sub(r"[^0-9-]", "", currv)    # type: ignore[arg-type]  # an int parses; None fails here
             if not len(currv):
                 currv = "0"
             try:
@@ -196,13 +213,13 @@ def addorncv(root, grammar=None, curr=None, factory=ParentElement):
                 curr = Ref(f"{bk} {currc}:{currv}")
         return curr
 
-    bridges = {}
+    bridges: Dict[Ref, Ref] = {}
     if not len(root):
-        logger.warn(f"root is empty!")
-        return
+        logger.warning("root is empty!")
+        return bridges
     bk = root[0].get('code') or "UNK"
     factory = factory
-    sections = []
+    sections: List[ParentElement] = []
     i = -1
     currpi = None
     for x, isin in iterusx(root):
@@ -215,10 +232,10 @@ def addorncv(root, grammar=None, curr=None, factory=ParentElement):
             i += 1
         if p.tag == "chapter":
             try:
-                currc = int(p.get("number", 0))
+                currc: Optional[int] = int(p.get("number", 0))
             except ValueError:
-                currc = revnum.sub(r"\1", p.get("number", "0"))
-                currc = int(currc) if len(currc) else 0
+                cnum = revnum.sub(r"\1", p.get("number", "0"))
+                currc = int(cnum) if len(cnum) else 0
             curr = Ref(book=bk, chapter=currc, verse=0)
         elif p.tag == "para":
             if istype(p.get("style", ""), ('sectionpara', 'title')):
@@ -244,28 +261,32 @@ def addorncv(root, grammar=None, curr=None, factory=ParentElement):
                     for r in curr:
                         bridges[r] = curr
         if curr is not None:
-            p.pos = RefPos(p.pos, curr)
+            p.pos = RefPos(p.pos, curr)     # type: ignore[assignment]  # a RefPos stands in for the Pos
     for s in sections:
         _addorncv_hierarchy(s, curr)
     return bridges
 
-def addindexes(root):
-    chapters = [0]
-    ids = {}
-    def keygen(s):
+def addindexes(root: ParentElement) -> Tuple[List[Optional[et.Element]], Dict[str, et.Element]]:
+    """ Returns a list of chapter nodes indexed by chapter number, where a missing chapter
+        has the chapter before it, and a dict of ids ("a.<aid>", "k.<key>") to nodes """
+    chapters: List[Optional[et.Element]] = [None]
+    ids: Dict[str, et.Element] = {}
+    def keygen(s: str) -> str:
         return re.sub(r"\s", "", s)
-    def donode(e):
-        for i, c in enumerate(e):
+    def donode(e: ParentElement) -> None:
+        for c in e:
             if 'aid' in c.attrib:
                 ids["a."+c.get('aid', '')] = c
             if c.tag == "char" and c.get("style", "") == "k":
-                v = c.get("key", keygen(c.text))
+                v = c.get("key", None) or keygen(c.text or "")
                 ids["k."+v] = c
-            elif e.tag == "chapter":
-                n = e.get("number", 0)
-                if n >= len(chapters):
-                    chapters.extend([chapters[-1]] * (n - len(chapters) + 1))
-                chapters[n] = c
+            elif c.tag == "chapter":
+                m = re.match(r"\d+", c.get("number", ""))
+                if m is not None:
+                    n = int(m.group(0))
+                    if n >= len(chapters):
+                        chapters.extend([chapters[-1]] * (n - len(chapters) + 1))
+                    chapters[n] = c
             donode(c)
     donode(root)
     return chapters, ids
@@ -279,7 +300,7 @@ escapes = {
 }
 
 escapere = re.compile(r"(\\[n~\\|]|~)")
-def add_specials(t, node, parent, istext=False):
+def add_specials(t: Optional[str], node: et.Element, parent: Optional[et.Element], istext: bool = False) -> Optional[str]:
     if t is None:
         return t
     t = escapere.sub(lambda m: escapes.get(m.group(1), m.group(1)[1:]), t)
@@ -291,13 +312,13 @@ alignments = {
 }
 _wssre = re.compile(r"^[ \t\n]+")
 _wsere = re.compile(r"[ \t\n]+$")
-def _stripws(s, atend=False):
+def _stripws(s: Optional[str], atend: bool = False) -> Optional[str]:
     if s is None:
         return None
     return _wsere.sub("", s) if atend else _wssre.sub("", s)
 
 backre = re.compile(r"\\([\\~|\"])")     # attribute escapes, as the generator writes them
-def cleanup(node, parent=None):
+def cleanup(node: ParentElement, parent: Optional[ParentElement] = None) -> None:
     if node.tag == 'para':
         # cleanup spaces at start and end of para
         i = -1
@@ -364,7 +385,7 @@ def cleanup(node, parent=None):
 _attribre = re.compile(r'(["=|\\~/])')
 _textre = re.compile(r'([=|\\~/])')
 
-def protect(txt, noquote=False):
+def protect(txt: Optional[str], noquote: bool = False) -> Optional[str]:
     if txt is not None:
         return (_textre if noquote else _attribre).sub(r'\\\1', txt)
     return None
@@ -377,7 +398,7 @@ unescapes = {
     "&apos;": "'"
 }
 
-def strnormal(s, t, mode=0):
+def strnormal(s: Optional[str], t: Optional[str], mode: int = 0) -> str:
     ''' strips whitespace according to element type and mode:
         mode & 1 strips lhs
         mode & 2 strips rhs
@@ -399,7 +420,7 @@ notechars = [
     "fr ft fk fqa fq fl fw fdc fp".split(),
     "xt xop xo xta xk xq xot xnt xdc".split()]
 
-def canonicalise(node, endofpara=False, factory=et, version=None):
+def canonicalise(node: ParentElement, endofpara: bool = False, factory: object = et, version: Optional[str] = None) -> None:
     if version is None:
         version = node.get("version", "3.0")
     # whitespace and recursion
@@ -439,19 +460,20 @@ def canonicalise(node, endofpara=False, factory=et, version=None):
         while i < len(nodes):
             c = nodes[i]
             if c.get('style', '') not in notechars[0 if replace == "ft" else 1]:
-                if i > 0 and c.getprevious().get('style', '') == replace:
+                if i > 0 and c.getprevious().get('style', '') == replace:    # type: ignore[union-attr]  # i > 0: there is one
                     prev = c.getprevious()
+                    assert prev is not None
                     prev.append(c)
                     c.parent = prev
                     if len(prev) > 1:
                         prev[-2].tail = (prev[-2].tail or "") + (prev.tail or "")
                     elif prev.tail is not None:
-                        prev.text += prev.tail
+                        prev.text += prev.tail     # type: ignore[operator]  # a None text fails here
                     prev.tail = c.tail
                     c.tail = None
                     if i < len(nodes) - 1 and nodes[i+1].get('style', '') == replace:
                         # merge the nodes
-                        c.tail = prev.tail + nodes[i+1].text
+                        c.tail = prev.tail + nodes[i+1].text   # type: ignore[operator]  # a None either side fails here
                         for n in nodes[i+1]:
                             prev.append(n)
                             n.parent = prev
@@ -472,6 +494,7 @@ def canonicalise(node, endofpara=False, factory=et, version=None):
             i += 1
     if [int(x) for x in version.split(".")] >= [3, 1] and node.tag == "char" and node.get("style", "") == "xt" \
                 and len(node) == 1 and isempty(node.text) and isempty(node[0].tail) and node[0].tag == "ref":
+        assert node.parent is not None
         i = node.parent.index(node)
         node.parent.insert(i, node[0])
         node[0].parent = node.parent
@@ -479,10 +502,11 @@ def canonicalise(node, endofpara=False, factory=et, version=None):
         node[0].tail = node.tail
         node.parent.remove(node)
 
-def _sp(s, o):
+def _sp(s: Optional[str], o: Optional[str]) -> str:
     return (s or "") + (o or "")
 
-def regularise(node, ptx=False, grammar=None, info={}):
+def regularise(node: ParentElement, ptx: bool = False, grammar: _GrammarArg = None,
+               info: Dict[str, Optional[str]] = {}) -> None:
     ''' Fix common faults in USFM files, not necessary for all files:
             - Ensure space before a verse
     '''
@@ -490,8 +514,9 @@ def regularise(node, ptx=False, grammar=None, info={}):
         grammar = Grammar
     if not len(node):
         return
-    c = node[0]
+    c: Optional[ParentElement] = node[0]
     while c is not None:
+        assert c.parent is not None     # c is a child
         node = c.parent
         if c.tag == "chapter":
             info['c'] = c.get("number")
@@ -501,6 +526,7 @@ def regularise(node, ptx=False, grammar=None, info={}):
                 n = node
                 lastn = c
                 while n.tag != "para":
+                    assert n.parent is not None     # a para is above it
                     j = n.index(lastn)
                     k = n.parent.index(n)
                     nc = n.copy(parent=n.parent, children=False)
@@ -508,7 +534,7 @@ def regularise(node, ptx=False, grammar=None, info={}):
                     nc.tail = n.tail
                     n.tail = None
                     lastn.tail = None
-                    for ne in n[j+1:]:
+                    for ne in cast("List[ParentElement]", n[j+1:]):
                         n.remove(ne)
                         nc.append(ne)
                         ne.parent = nc
@@ -526,7 +552,7 @@ def regularise(node, ptx=False, grammar=None, info={}):
                 node.text = _sp(node.text, " ")
         s = c.get("style", None)
         if ptx:
-            if grammar.marker_categories.get(s, None) in ("footnotechar", "crossreferencechar"):
+            if grammar.marker_categories.get(s, None) in ("footnotechar", "crossreferencechar"):  # type: ignore[arg-type, operator]  # None finds nothing
                 c.set("closed", "false")
             if c.tag == "ref":
                 c.set("gen", "true")
@@ -535,11 +561,12 @@ def regularise(node, ptx=False, grammar=None, info={}):
             break
         c = c.getnext()
             
-def clear_empties(node, ptx=None, grammar=None):
+def clear_empties(node: ParentElement, ptx: Optional[bool] = None, grammar: _GrammarArg = None) -> None:
     if not len(node):
         return
-    c = node[0]
+    c: Optional[ParentElement] = node[0]
     while c is not None:
+        assert c.parent is not None     # c is a child
         node = c.parent
         cn = c.getnext()
         nextisb = (cn is not None and cn.get("style", "") == "b") or c.get("style", "") == "b"
@@ -557,23 +584,25 @@ def clear_empties(node, ptx=None, grammar=None):
                 break
         else:
             clear_empties(c, ptx=ptx, grammar=grammar)
+            assert c.parent is not None
             if c not in c.parent:
                 break
             c = c.getnext()
 
 
-def attribnorm(d):
+def attribnorm(d: Dict[str, str]) -> Dict[str, str]:
     banned = ('closed', 'status', 'vid', 'version')
     return {k: strnormal(v, None) for k, v in d.items() if k not in banned and not k.startswith(" ") and v is not None and len(v)}
 
-def listWithoutChapterVerseEnds(node):
+def listWithoutChapterVerseEnds(node: et.Element) -> List[et.Element]:
     nodeList = []
     for child in node:
         if (child.tag != "verse" and child.tag != "chapter") or child.get("eid") is None:
             nodeList.append(child)
     return nodeList
 
-def etCmp(a, b, at=None, bt=None, verbose=False, endofpara=False, print=print):
+def etCmp(a: et.Element, b: et.Element, at: Optional[str] = None, bt: Optional[str] = None, verbose: bool = False,
+          endofpara: bool = False, print: Callable[..., object] = print) -> bool:
     """ Compares two nodes for debug purposes. Prints any differences of interest. """
     aattrib = attribnorm(a.attrib)
     battrib = attribnorm(b.attrib)
@@ -621,8 +650,10 @@ def etCmp(a, b, at=None, bt=None, verbose=False, endofpara=False, print=print):
     return True
 
 
-def iterusx(root, parindex=0, start=None, until=None, untilafter=False, blocks=[], unblocks=False, filt=[], grammar=None,
-            prune=None):
+def iterusx(root: ParentElement, parindex: Optional[int] = 0, start: Union[ParentElement, _ElTest, None] = None,
+            until: Union[ParentElement, _ElTest, None] = None, untilafter: bool = False, blocks: Sequence[str] = [],
+            unblocks: bool = False, filt: Sequence[Callable[[ParentElement, bool], bool]] = [],
+            grammar: Optional[Grammar] = None, prune: Optional[_ElTest] = None) -> Iterator[Tuple[ParentElement, bool]]:
     """ Iterates over root yielding a node and whether we are in or after (isin) the node. Once until is hit,
         iteration stops. The node matching until is entered if untilafter is True
         otherwise it is not yielded.  blocks prunes any node whose
@@ -631,7 +662,7 @@ def iterusx(root, parindex=0, start=None, until=None, untilafter=False, blocks=[
         entered, but what follows it (isin False) is still yielded.
         filt is a list of functions that all must pass for the value to be yielded.
         until may be a function that tests a node for it being the last node. """
-    def makefn(b):
+    def makefn(b: Union[ParentElement, _ElTest, None]) -> _ElTest:
         if b is None:
             return lambda e: False
         elif callable(b):
@@ -640,10 +671,10 @@ def iterusx(root, parindex=0, start=None, until=None, untilafter=False, blocks=[
             return lambda e: e == b
 
     if not len(filt):
-        def test(e, isin):
+        def test(e: ParentElement, isin: bool) -> bool:
             return True
     else:
-        def test(e, isin):
+        def test(e: ParentElement, isin: bool) -> bool:
             for f in filt:
                 if not f(e, isin):
                     return False
@@ -655,11 +686,13 @@ def iterusx(root, parindex=0, start=None, until=None, untilafter=False, blocks=[
     startfn = makefn(start)
     prunefn = prune or (lambda e: False)
 
-    def category(s):
+    def category(s: str) -> str:
+        assert grammar is not None      # set when there are blocks, which call this
         s = grammar.parsetag(s)
         return grammar.marker_categories.get(s, "")
 
-    def runiter(root, parindex=None, started=True):
+    def runiter(root: ParentElement, parindex: Optional[int] = None,
+                started: bool = True) -> Generator[Tuple[ParentElement, bool], None, Tuple[bool, bool]]:
         juststarted = False
         if parindex is None:
             if not started and startfn(root):
@@ -670,7 +703,7 @@ def iterusx(root, parindex=0, start=None, until=None, untilafter=False, blocks=[
                     return (started, True)
                 elif test(root, True):
                     yield root, True
-        roots = root[:] if parindex is None else root[parindex:]
+        roots = cast("List[ParentElement]", root[:] if parindex is None else root[parindex:])
         finished = False
         for c in roots:
             if (not len(blocks) or ((category(c.get('style', '')) in blocks) ^ (not unblocks))) \
@@ -686,7 +719,8 @@ def iterusx(root, parindex=0, start=None, until=None, untilafter=False, blocks=[
 
     yield from runiter(root, parindex=parindex, started=start is None)
 
-def _sectionref(el, cref, grammar):
+def _sectionref(el: ParentElement, cref: Ref, grammar: Grammar) -> Ref:
+    assert el.parent is not None
     start = el.parent.index(el)
     l = len(el.parent)
     cref.mrkrs = [_MarkerRef(el.get("style", ""), 0, 1)]
@@ -709,7 +743,7 @@ def _sectionref(el, cref, grammar):
         return cref
     return cref
 
-def _wlen(t, w, c, atfirst=False):
+def _wlen(t: str, w: Optional[int], c: Optional[int], atfirst: bool = False) -> Tuple[int, int]:
     w = w or 0
     c = c or 0
     win = w
@@ -746,7 +780,7 @@ def _wlen(t, w, c, atfirst=False):
         print(f"{win}+{cin} {bin} ({atfirst=}) -> {w},{c} {b=}")
     return (w, c)
 
-def _extendlen(curr, txt, atfirst=False):
+def _extendlen(curr: Ref, txt: Optional[str], atfirst: bool = False) -> None:
     if txt is not None and len(txt):
         # sc = str(curr)
         w, c = _wlen(txt, curr.getword(), curr.getchar(), atfirst=atfirst)
@@ -756,7 +790,9 @@ def _extendlen(curr, txt, atfirst=False):
 
 revnum = re.compile(r"^\D*(\d+)(\D.*?)$")       # return the first number
 
-def iterusxref(root, startref=None, book=None, grammar=None, skiptest=None, **kw):
+def iterusxref(root: ParentElement, startref: Optional[Ref] = None, book: Optional[str] = None,
+               grammar: Optional[Grammar] = None, skiptest: Optional[_ElTest] = None,
+               **kw: Any) -> Iterator[Tuple[ParentElement, bool, Union[Ref, RefRange]]]:
     """ Iterates root as per iterusx yielding a RefRange that expresses the start
         and end of the text (text or tail) for the eloc. Yields eloc, ref """ 
     if grammar is None:
@@ -766,16 +802,17 @@ def iterusxref(root, startref=None, book=None, grammar=None, skiptest=None, **kw
         prev = root.getprevious_sibling()
         while prev is not None:
             if prev.tag == "verse" and startref.verse is None:
-                startref.verse = prev.get("number", "")
+                startref.verse = prev.get("number", "")  # type: ignore[assignment, arg-type]  # known: a str
                 prev = prev.parent  # go up to the paragraph
+                assert prev is not None
             elif prev.tag == "chapter":
-                startref.chapter = prev.get("number", "")
+                startref.chapter = prev.get("number", "")    # type: ignore[assignment, arg-type]  # known: a str
                 break
             prev = prev.getprevious_sibling()
-    lastref = startref
+    lastref: Union[Ref, RefRange] = startref
     atfirst = True
-    notestack = []
-    pcounts = {}
+    notestack: List[Ref] = []
+    pcounts: Dict[str, int] = {}
     for eloc, isin in iterusx(root, grammar=grammar, **kw):
         if isin:
             if eloc.tag in ("verse", "chapter"):
@@ -815,18 +852,19 @@ def iterusxref(root, startref=None, book=None, grammar=None, skiptest=None, **kw
                     lastref.mrkrs[0].mrkr = s
                     lastref.mrkrs[0].index = pcounts[s]
                 else:
-                    lastref.mrkrs = [_MarkerRef(s, pcounts[s], 1)]
-                    lastref.word = None
-                    lastref.char = None
+                    # on a RefRange these set its own attributes, which hide those of its ends
+                    lastref.mrkrs = [_MarkerRef(s, pcounts[s], 1)]     # type: ignore[union-attr]
+                    lastref.word = None     # type: ignore[union-attr]
+                    lastref.char = None     # type: ignore[union-attr]
             if eloc.text is not None and len(eloc.text):
                 if curr is None:
                     curr = lastref.last.copy()
-                if curr.getchar() > 0 and (skiptest is None or not skiptest(eloc.getnext())):
+                if curr.getchar() > 0 and (skiptest is None or not skiptest(eloc.getnext())):   # type: ignore[arg-type]  # None when eloc is last
                     w = curr.getword()
                     curr.setword(w + 1)
                     curr.setchar(0)
                 _extendlen(curr, eloc.text, atfirst=True)
-                cref = RefRange(lastref.last, curr, test=False)
+                cref: Union[Ref, RefRange] = RefRange(lastref.last, curr, test=False)
             elif curr is not None:
                 cref = RefRange(lastref.last, curr, test=False)
             else:
@@ -850,7 +888,7 @@ def iterusxref(root, startref=None, book=None, grammar=None, skiptest=None, **kw
         yield (eloc, isin, cref)
         lastref = cref
 
-def vnumin(s, v, base):
+def vnumin(s: str, v: int, base: Ref) -> Optional[bool]:
     b = base.copy()
     b.verse = None
     b.subverse = None
@@ -858,16 +896,17 @@ def vnumin(s, v, base):
     b.char = None
     b.mrkrs = None
     r = Ref(str(b)+":"+s)
-    if v >= r.first.verse and v <= r.last.verse:
+    if v >= r.first.verse and v <= r.last.verse:   # type: ignore[operator]  # a verse range has verses
         return True
+    return None
 
-def _addoblink(res, cref, tid, ttype):
+def _addoblink(res: Dict[Tuple[str, str], Union[Ref, RefRange]], cref: Ref, tid: str, ttype: str) -> None:
     k = (tid, ttype)
     r = cref.copy()
     if k in res:
         oldr = res[k]
         if oldr.first != oldr.last:
-            oldr.last = r
+            oldr.last = r       # type: ignore[misc]  # a RefRange: a Ref's first and last are the same
         elif oldr.last == r:
             if r.getchar(None) is not None and oldr.first.getchar(None) is None:
                 oldr.first.setchar(1)
@@ -880,20 +919,23 @@ def _addoblink(res, cref, tid, ttype):
     else:
         res[k] = r
 
-def getlinkages(usx):
-    res = {}
+# the spaces that can end a word span
+_linkspaces = set("\u0020\n\u00a0\u1680\u202f\u205f\u3000") | {chr(c) for c in range(0x2000, 0x200c)}
+
+def getlinkages(usx: "USX") -> Dict[Tuple[str, str], Union[Ref, RefRange]]:
+    res: Dict[Tuple[str, str], Union[Ref, RefRange]] = {}
     for eloc, isin, cref in iterusxref(usx.getroot(), book=usx.book, skiptest=lambda e:e.tag=="ms" and e.get("style","").startswith("za")):
         if not isin:
             s = eloc.get("style", "")
             if eloc.tag == "ms" and s.startswith("za"):
+                assert eloc.parent is not None
                 i = eloc.parent.index(eloc)
                 lref = cref.first.copy()
                 key = (eloc.get("aid", ""), eloc.get("type", "unk"))
                 # spot word spans
                 if s == "za-s" and cref.first.getchar() == 0:
                     lref.setchar(None)
-                elif s == "za-e" and (not eloc.tail or eloc.tail[0] in \
-                            "\u0020\n\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000") \
+                elif s == "za-e" and (not eloc.tail or eloc.tail[0] in _linkspaces) \
                         and (key not in res or res[key].getchar(None) is None):
                     lref.setchar(None)
                 _addoblink(res, lref, *key)
@@ -905,18 +947,18 @@ def getlinkages(usx):
                 elif eloc.parent[i-1].tail is None:
                     eloc.parent[i-1].tail = eloc.tail
                 elif eloc.tail is not None:
-                    eloc.parent[i-1].tail += eloc.tail
+                    eloc.parent[i-1].tail += eloc.tail     # type: ignore[operator]  # not None: tested above
                 eloc.parent.remove(eloc)
     return res
 
-def insertlinkages(usx, links):
+def insertlinkages(usx: "USX", links: Sequence[Tuple[Ref, str, bool, str, str]]) -> None:
     ''' links = [(ref, mrkr, atend, id, type)] '''
     from usfmtc.usxcursor import USXCursor
     for l in links:
         loc = USXCursor.fromRef(l[0], usx, atend=l[2], skiptest=lambda e:e.tag=="ms" and e.get("style","").startswith("za"))
         _insertoblink(loc, l[1], l)
 
-def _insertoblink(linkloc, tag, linfo):
+def _insertoblink(linkloc: "USXCursor", tag: str, linfo: Tuple[Ref, str, bool, str, str]) -> None:
     el = linkloc.el
     if el is None:
         return
@@ -924,16 +966,18 @@ def _insertoblink(linkloc, tag, linfo):
     if linfo[4] != "unk":
         newel.set("type", linfo[4])
     if linkloc.attrib == " text":
+        assert el.text is not None      # the cursor is in it
         newel.tail = el.text[linkloc.char:]
         el.text = el.text[:linkloc.char]
         el.insert(0, newel)
     else:   # tail
+        assert el.tail is not None and el.parent is not None
         newel.tail = el.tail[linkloc.char:]
         el.tail = el.tail[:linkloc.char]
         newel.parent = el.parent
         el.parent.insert(el.parent.index(el)+1, newel)
 
-def _getref(e, book, lastchap=0):
+def _getref(e: ParentElement, book: Optional[str], lastchap: Optional[int] = 0) -> Ref:
     refstr = e.get("sid", None)
     if refstr is None:
         num = e.get("number", "0")
@@ -945,31 +989,32 @@ def _getref(e, book, lastchap=0):
         ref = Ref(refstr)
     return ref
 
-def _list_insert(arr: List[int], k: int, v: int, default: int=0):
+def _list_insert(arr: List[int], k: int, v: int, default: int=0) -> None:
     if k >= len(arr):
         arr += [default] * (k - len(arr) + 1)
     arr[k] = v
 
-def reversify(usx, srcvrs, tgtvrs, reverse=False, keep=False, chnums=False):
+def reversify(usx: "USX", srcvrs: "Versification", tgtvrs: Optional["Versification"], reverse: bool = False,
+              keep: bool = False, chnums: bool = False) -> None:
     ''' Reversifies a text from one versification to another. It is limited to
         the same text order as the original. reverse swaps src and tgt (only tgtvrs
         can be None). keep says to insert \\vp for changed verses. chnums says
         if keep then insert the chapter if the chapter of the source is different
         from the target. '''
-    def isptype(e, s):
+    def isptype(e: et.Element, s: str) -> bool:
         return e.tag == "para" and usx.grammar.marker_categories.get(e.get("style", ""), None) == s
 
     if tgtvrs is not None and srcvrs.issame_map(tgtvrs):
         return              # identical, nothing to do
     root = usx.getroot()
     bk = usx.book
-    results = []
+    results: List[ParentElement] = []
     chapters = [-1]
     for i, e in enumerate(root):
         if e.tag == "chapter":
             _list_insert(chapters, int(e.get("number", "0")), i, default=-1)
-    curr = Ref(None)
-    currc = 0
+    curr: Union[Ref, RefRange] = Ref(None)
+    currc: Optional[int] = 0
     skipverse = False
     skippara = -1
     for i, pe in enumerate(root):
@@ -979,8 +1024,8 @@ def reversify(usx, srcvrs, tgtvrs, reverse=False, keep=False, chnums=False):
                 continue
             currc = ref.chapter
             oref = srcvrs.remap(ref, tgtvrs, reverse=reverse)
-            if oref.first.verse > 0:
-                for e in root[i+1:]:
+            if oref.first.verse > 0:     # type: ignore[operator]  # a chapter ref has verse 0, mapped
+                for e in cast("List[ParentElement]", root[i+1:]):
                     if isptype(e, "versepara"):
                         if isinstance(oref, RefRange):
                             vnum = "{}{}-{}{}".format(oref.first.verse, oref.first.subverse or "", oref.last.verse, oref.last.subverse or "")
@@ -994,7 +1039,7 @@ def reversify(usx, srcvrs, tgtvrs, reverse=False, keep=False, chnums=False):
                         e.insert(0, newv)
                         skipverse = True
                         break
-            for j, e in enumerate(root[i+1:]):
+            for j, e in enumerate(cast("List[ParentElement]", root[i+1:])):
                 if not isptype(e, "sectionpara") and any(x.tag == "verse" for x in e):
                     skippara = i + 1 + j
                     break
@@ -1008,7 +1053,7 @@ def reversify(usx, srcvrs, tgtvrs, reverse=False, keep=False, chnums=False):
                 continue
             oref = srcvrs.remap(ref, tgtvrs, reverse=reverse)
             # insert a chapter?
-            if curr.book is None or oref.chapter > curr.chapter:
+            if curr.book is None or oref.chapter > curr.chapter:     # type: ignore[operator]  # verse refs have chapters
                 ive = pe.index(ve)
                 if ive != 0 or (pe.text and pe.text.strip() != ''):
                     newpe = root.makeelement(pe.tag, pe.attrib, pos=pe.pos)
@@ -1020,12 +1065,12 @@ def reversify(usx, srcvrs, tgtvrs, reverse=False, keep=False, chnums=False):
                     for j in range(ive-1, -1, -1):
                         oldpe.remove(oldpe[j])
                     results.append(newpe)
-                if oref.chapter >= len(chapters) or chapters[oref.chapter] == -1:
+                if oref.chapter >= len(chapters) or chapters[oref.chapter] == -1:     # type: ignore[operator, index]  # has a chapter
                     newc = root.makeelement("chapter", {"style": "c", "number": str(oref.chapter)}, pos=pe.pos)
                     results.append(newc)
                 else:
-                    s = chapters[oref.chapter]
-                    for e in root[s:]:
+                    s = chapters[oref.chapter]     # type: ignore[index]  # has a chapter
+                    for e in cast("List[ParentElement]", root[s:]):
                         if e.tag == "chapter" or isptype(e, "sectionpara") \
                                     or isptype(e, "versepara") and not any(x.tag == "verse" for x in e):
                             results.append(e)

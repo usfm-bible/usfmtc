@@ -1,11 +1,18 @@
 
 from usfmtc.usxmodel import iterusx, iterusxref
-from usfmtc.xmlutils import isempty
-from usfmtc.reference import _MarkerRef
+from usfmtc.xmlutils import isempty, ParentElement
+from usfmtc.usfmparser import Grammar
+from usfmtc.reference import _MarkerRef, Ref, RefRange
 from dataclasses import dataclass
 import xml.etree.ElementTree as et
-from typing import Optional
+from typing import Any, Callable, Container, Optional, TypeVar, TYPE_CHECKING
 import re
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
+    from usfmtc.usfm import USX
+
+_ElTest = Callable[[ParentElement], bool]       # a test on an element
 
 class MissingRefError(ValueError):
     """ A reference whose chapter or verse is not in the book """
@@ -13,21 +20,23 @@ class MissingRefError(ValueError):
 
 @dataclass
 class ETCursor:
-    el: et.Element
-    attrib: str | bool
+    el: Optional[ParentElement]     # None when the reference isn't found
+    attrib: str             # an attribute name, or " text" or " tail"
     char: int
 
-    def istail(self):
+    def istail(self) -> bool:
         ''' Are we referencing the tail text of the element? '''
         return self.attrib == " tail"
 
-    def istext(self):
+    def istext(self) -> bool:
         ''' Are we referencing the text in the element? '''
         return self.attrib == " text"
 
-    def text(self, el):
+    def text(self, el: object) -> Optional[str]:
         ''' Returns the textual element of el of self, ignoring char '''
-        if self.istext():
+        if self.el is None:
+            return None
+        elif self.istext():
             return self.el.text
         elif self.istail():
             return self.el.tail
@@ -35,9 +44,10 @@ class ETCursor:
             return v
         return None
 
-    def textin(self, other, eloc, isin):
+    def textin(self, other: 'ETCursor', eloc: ParentElement, isin: bool) -> tuple[Optional[str], bool]:
         ''' Returns the text between self and other (exclusive) given whether
             the text is in or after element eloc '''
+        t: Optional[str]
         if not self.attrib.startswith(" "):
             t = eloc.get(self.attrib, "")
             start = self.char
@@ -54,7 +64,7 @@ class ETCursor:
         return (t[start:end], end < len(t)) if t else (t, False)
 
 
-def testverse(v:str, verse:str, after=False) -> bool:
+def testverse(v:str, verse:str, after: bool = False) -> bool:
     if not after:
         if v == verse:
             return True             # short circuit
@@ -79,8 +89,9 @@ def testverse(v:str, verse:str, after=False) -> bool:
             return bi > t if after else t >= bi and t <= ba
         except ValueError:
             return False
+    return False
 
-def getcat(el, grammar=None):
+def getcat(el: ParentElement, grammar: Optional[Grammar] = None) -> str:
     if grammar is None:
         grammar = Grammar()
     if el.tag != "para":
@@ -88,7 +99,7 @@ def getcat(el, grammar=None):
     s = el.get('style', '')
     return grammar.marker_categories.get(s, '')
 
-def vint(v:str|int) -> int:
+def vint(v:str|int) -> Optional[int]:
     if isinstance(v, int):
         return v
     while len(v):
@@ -99,11 +110,18 @@ def vint(v:str|int) -> int:
         v = v[:-1]
     return None
 
-def _findel(node, tag, attrib, limits=[], parindex=None, count=None, start=None):
+def _equals(v: str) -> Callable[[Any], bool]:
+    """ A test for an attribute value equal to v. A function of its own, so each
+        test keeps its own v (a lambda in a loop sees only the last v) """
+    return lambda a: a == v
+
+def _findel(node: ParentElement, tag: str, attrib: dict[str, str | Callable[[Any], bool]], limits: Container[str] = [],
+            parindex: Optional[int] = None, count: Optional[int] = None,
+            start: Optional[ParentElement] = None) -> Optional[ParentElement]:
     """ Search for an element with the given tag and attrib matching forwards from
         node, including down into children. Returns a node. Limits is a list of stop
         tags that cause the search to fail, returning None. """
-    testattrib = {k: (v if callable(v) else lambda a: a == v) for k, v in attrib.items()}
+    testattrib = {k: (v if callable(v) else _equals(v)) for k, v in attrib.items()}
     for eloc, isin in iterusx(node, start=start, parindex=parindex, until=lambda e: e.tag in limits):
         if not isin or eloc.tag != tag:
             continue
@@ -111,10 +129,12 @@ def _findel(node, tag, attrib, limits=[], parindex=None, count=None, start=None)
             if not count:
                 return eloc
             count -= 1
+    return None
 
-def _scanel(refmrkr, usx, parindex, rend=None, verseonly=False):
+def _scanel(refmrkr: _MarkerRef, usx: 'USX', parindex: int, rend: Optional[int] = None,
+            verseonly: bool = False) -> tuple[Optional[ParentElement], Optional[int]]:
     """ Returns element and parindex for a reference marker following the given parindex """
-    pcounts = {}
+    pcounts: dict[str, int] = {}
     error = (None, None)
     if rend is None:
         rend = len(usx.getroot()) 
@@ -133,7 +153,7 @@ def _scanel(refmrkr, usx, parindex, rend=None, verseonly=False):
         parindex += 1
     return error
 
-def _findcvel(ref, usx, atend=False, parindex=0):
+def _findcvel(ref: Ref, usx: 'USX', atend: bool = False, parindex: int = 0) -> tuple[Optional[ParentElement], int]:
     ''' Returns an element and mrkr index for a reference in a document. If atend
         _findcvel will return the element containing the endpoint or if that is at
         the end of the elment, the next element. parindex speeds up the hunt for the
@@ -144,12 +164,13 @@ def _findcvel(ref, usx, atend=False, parindex=0):
     root = usx.getroot()
     c = ref.chapter
     foundend = False
+    el: Optional[ParentElement]
 
     # find a parindex for the given chapter
     startparindex = parindex
     if c is not None and c > 0:
-        for pari, el in enumerate(root[parindex:], start=parindex):
-            if el.tag == "chapter" and int(el.get('number', 0)) == c:
+        for pari, el in enumerate(root[parindex:], start=parindex):  # type: ignore[assignment]  # a slice is list[Element], but all are ParentElements
+            if el.tag == "chapter" and int(el.get('number', 0)) == c:  # type: ignore[union-attr]  # not None in the loop
                 parindex = pari
                 if atend and not foundend:
                     startparindex = pari
@@ -167,7 +188,7 @@ def _findcvel(ref, usx, atend=False, parindex=0):
         parindex = startparindex
 
     # scan for verse. Verses always have paragraphs as their parent
-    if v is not None and v != "end" and vint(v) > 0:
+    if v is not None and v != "end" and (vint(v) or 0) > 0:  # type: ignore[comparison-overlap]  # verse is an int, "end" is -1
         testafter = False
         if atend:
             parindex = startparindex + 1
@@ -198,15 +219,15 @@ def _findcvel(ref, usx, atend=False, parindex=0):
 
     # found el for basic C:V now for any !markers at the verse level
     if ref.mrkrs and not ref.word and not ref.char:
-        pcounts = {}
-        curr = ref.last if atend else ref.first
+        pcounts: dict[str, int] = {}
+        curr: Ref | _MarkerRef = ref.last if atend else ref.first
         while resm < len(ref.mrkrs):
             if not curr.word and not curr.char:
                 oparindex = parindex
                 t = ref.mrkrs[resm].mrkr            # look forward or backwards for a para
                 catt = usx.grammar.marker_categories.get(t, "")
                 if root[parindex].tag == "chapter":   # bk c!m
-                    el, parindex = _scanel(ref.mrkrs[resm], usx, parindex+1, rend=None)
+                    el, parindex = _scanel(ref.mrkrs[resm], usx, parindex+1, rend=None)  # type: ignore[assignment]  # None only with el None, which ends the loop
                 elif catt == "sectionpara":         # we are looking for a sectionpara
                     while parindex > 0:             # scan backwards for start of sectionparas
                         parindex -= 1
@@ -214,9 +235,9 @@ def _findcvel(ref, usx, atend=False, parindex=0):
                         if getcat(el, grammar=usx.grammar) != "sectionpara":
                             break
                     # now scan forwards for given para
-                    el, parindex = _scanel(ref.mrkrs[resm], usx, parindex+1, rend=oparindex)
+                    el, parindex = _scanel(ref.mrkrs[resm], usx, parindex+1, rend=oparindex)  # type: ignore[assignment]  # as above
                 elif 'para' in catt or catt in ("introduction", "title"):   # introductions
-                    el, parindex = _scanel(ref.mrkrs[resm], usx, parindex+1, verseonly=True)
+                    el, parindex = _scanel(ref.mrkrs[resm], usx, parindex+1, verseonly=True)  # type: ignore[assignment]  # as above
                 elif catt in ("footnote", "crossreference", "char") and ref.word is None and ref.char is None:  # a note
                     tag = {"footnote": "note", "crossreference": "note", "char": "char"}[catt]
                     el = _findel(root, tag, {"style": t}, limits=("verse", "chapter"), parindex=parindex, count=ref.mrkrs[resm].index, start=el)
@@ -230,19 +251,26 @@ def _findcvel(ref, usx, atend=False, parindex=0):
                 break
     return el, resm
 
-def _findtextref(ref, el, cls, atend=False, mrkri=-1, startref=None, skiptest=None):
+_C = TypeVar('_C', bound=ETCursor)
+
+def _findtextref(ref: Ref, el: Optional[ParentElement], cls: type[_C], atend: bool = False, mrkri: int = -1,
+                 startref: Optional[Ref] = None, skiptest: Optional[_ElTest] = None) -> Optional[_C]:
     ''' Given an element containing the ref, searches within it for the word and char parts of
         a reference. ref can be a list of ref if mrkri==0. atend causes the return
         to be one past the last character of the reference. '''
     if el is None:
         return el
+    r: Ref | _MarkerRef
     if mrkri > 0:
+        assert ref.mrkrs is not None
         r = ref.mrkrs[mrkri-1]
     else:
         r = ref
     p = el.parent
+    assert p is not None
     if p.parent is None:
         p = el
+    assert p.parent is not None
     pi = p.parent.index(p)
     res = None
     islast = False
@@ -258,6 +286,7 @@ def _findtextref(ref, el, cls, atend=False, mrkri=-1, startref=None, skiptest=No
             continue
         if r.getchar(None) is None and cref.last.getword() == r.getword() and cref.last.getchar() == 0:
             continue 
+        e: Optional[ParentElement]
         if isin:
             a = " text"
             t = eloc.text
@@ -291,7 +320,8 @@ def _findtextref(ref, el, cls, atend=False, mrkri=-1, startref=None, skiptest=No
             if not islast:
                 raise ValueError(f"{m.mrkr} not found in {ref}")
             # where to start search inside or in parent
-            i = 0 if isin else eloc.parent.index(eloc) + 1
+            i = 0 if isin else eloc.parent.index(eloc) + 1  # type: ignore[union-attr]  # a tail has a parent
+            assert e is not None
             while i < len(e):
                 nel = e[i]
                 if nel.get("style", "") == m.mrkr:
@@ -308,12 +338,14 @@ def _findtextref(ref, el, cls, atend=False, mrkri=-1, startref=None, skiptest=No
                 else:
                     break
         return res
+    return None
 
 
 class USXCursor(ETCursor):
 
     @classmethod
-    def fromRef(cls, ref, usx, atend=False, parindex=0, skiptest=None):
+    def fromRef(cls, ref: Ref, usx: 'USX', atend: bool = False, parindex: int = 0,
+                skiptest: Optional[_ElTest] = None) -> 'Self':
         ''' Returns a cursor for the given ref in the usx file. atend indicates
             that this is a final cursor, which is exclusive (so beyond the
             given ref). parindex speeds up the hunt by skipping paragraphs.
@@ -330,8 +362,8 @@ class USXCursor(ETCursor):
         else:
             elref.first.setword(None)
             elref.first.setchar(None)
-        word = ref.mrkrs[mrkri-1].word if mrkri > 0 else ref.word
-        char = ref.mrkrs[mrkri-1].char if mrkri > 0 else ref.char
+        word = ref.mrkrs[mrkri-1].word if mrkri > 0 else ref.word  # type: ignore[index]  # mrkri > 0 needs mrkrs
+        char = ref.mrkrs[mrkri-1].char if mrkri > 0 else ref.char  # type: ignore[index]
         if word is not None or char is not None:
             res = _findtextref(ref, el, cls, atend=atend, startref=elref, mrkri=mrkri, skiptest=skiptest)
         elif ref.mrkrs is not None and len(ref.mrkrs) > mrkri:
@@ -340,10 +372,11 @@ class USXCursor(ETCursor):
             res = cls(el[-1], " tail", -1)
         else:
             res = cls(el, " text", -1 if atend else 0)
-        return res
+        # _findtextref gives None when no text holds the word, which callers don't expect
+        return res  # type: ignore[return-value]
 
     @classmethod
-    def fromNextRef(cls, ref, usx):
+    def fromNextRef(cls, ref: Ref, usx: 'USX') -> Optional['Self']:
         """ A cursor at the first verse after ref, for a ref whose verse is not in
             the book (as fromRef raises MissingRefError for), or None if there is none """
         el, mrkri = _findcvel(ref, usx, atend=True)
@@ -351,7 +384,7 @@ class USXCursor(ETCursor):
             return None
         return cls(el, " text", 0)
 
-    def isafter(self, other, root):
+    def isafter(self, other: ETCursor, root: ParentElement) -> bool:
         """ Is this cursor at or after the end cursor other, so nothing lies between
             them? An end cursor with no element is the end of the document. """
         if other.el is None:
@@ -362,32 +395,38 @@ class USXCursor(ETCursor):
         a, b = order.get(id(self.el), -1), order.get(id(other.el), -1)
         return a > b or (a == b and not other.istail())
 
-    def copy_range(self, root, b, addintro=False, skiptest=None, titles=True, headers=True,
-                                  chapters=True, vid=None, grammar=None, factory=None):
+    def copy_range(self, root: ParentElement, b: ETCursor, addintro: bool = False, skiptest: Optional[_ElTest] = None,
+                   titles: bool = True, headers: bool = True, chapters: bool = True, vid: Ref | RefRange | None = None,
+                   grammar: Optional[Grammar] = None,
+                   factory: Optional[Callable[..., ParentElement]] = None) -> ParentElement:
         ''' Returns a usx document root containing paragraphs containing the content
             up to but not including USXCursor b '''
         a = self
         if factory is None:
             factory = root.__class__
+        if a.el is None:
+            return factory(root.tag, attrib=root.attrib)
         if a.el not in root:
             p = a.el.parent
-            while p not in root:
+            while p is not None and p not in root:
                 p = p.parent
+            if p is None:
+                raise ValueError(f"{a} is not in {root}")
         else:
             p = a.el
         #i = list(root).index(p)
-        allnew = {}
+        allnew: dict[str, Any] = {}
         res = factory(root.tag, attrib=root.attrib)
         currp = res
-        curr = root
+        curr: Optional[ParentElement] = root
         start = 0
         if addintro or titles:
             categories = ["versepara", "sectionpara"] + ["title", "introduction"] if not addintro else []
-            def isendintro(e):
+            def isendintro(e: ParentElement) -> bool:
                 if e.tag == "chapter":
                     return True
                 s = e.get("style", "")
-                return grammar.marker_categories.get(s, "") in categories
+                return grammar.marker_categories.get(s, "") in categories  # type: ignore[union-attr]  # needs a grammar, as before
             # copy the tree up to the first chapter or verse text
             for i, eloc in enumerate(root):
                 if i == 0:
@@ -406,13 +445,15 @@ class USXCursor(ETCursor):
             # at the start
             elif isin and eloc == a.el and eloc.tag not in ("para", "book", "sidebar", "chapter"):
                 # if we are at the start of the parent (para, since a verse is always only in a para) check for subheadings
+                assert eloc.parent is not None
                 if headers and grammar and isempty(eloc.parent.text) and eloc.parent.index(eloc) == 0:  # are we first?
                     r = eloc.parent.parent  # should be root
+                    assert r is not None
                     i = r.index(eloc.parent) - 1
                     # scan back over section heads
                     while i > 0 and ((chapters and r[i].tag == "chapter") or \
                             (r[i].tag == "para" and \
-                                (grammar.marker_categories.get(r[i].get("style", None), "") == "sectionpara" or \
+                                (grammar.marker_categories.get(r[i].get("style", None), "") == "sectionpara" or  # type: ignore[arg-type]  # a None style is no key
                                  r[i].get('style', None) == 'd'))):
                         i -= 1
                     i += 1
@@ -437,7 +478,7 @@ class USXCursor(ETCursor):
             # after the element so grab the tail and go up in the hierarchy
             elif eloc == curr:
                 currp.tail, finished = a.textin(b, eloc, isin)
-                currp = currp.parent
+                currp = currp.parent  # type: ignore[assignment]  # never goes above res
                 curr = curr.parent if curr is not None else root
             else:
                 pass
@@ -446,7 +487,7 @@ class USXCursor(ETCursor):
             if last.tag in ("para", "book", "sidebar") and not len(last) and isempty(last.text):
                 res.remove(last)
         for i in range(len(res) - 1, -1, -1):
-            if res[i].tag == "para" and grammar.marker_categories.get(res[i].get("style", None), "") == "sectionpara":
+            if res[i].tag == "para" and grammar.marker_categories.get(res[i].get("style", None), "") == "sectionpara":  # type: ignore[union-attr,arg-type]  # needs a grammar
                 res.remove(res[i])
             else:
                 break
@@ -455,7 +496,7 @@ class USXCursor(ETCursor):
     _skipcats = ("sectionpara", "title", "introduction", "header", "otherpara")
     _blocktags = ("para", "chapter", "table", "row", "cell", "sidebar")
 
-    def copy_text(self, root, b, grammar=None, notes=False):
+    def copy_text(self, root: ParentElement, b: ETCursor, grammar: Optional[Grammar] = None, notes: bool = False) -> str:
         ''' Returns the main text between self and b (exclusive). Notes are left
             out (unless notes is set) as are figures, \\rq and headings and other
             paragraphs without verses, unless the text starts or ends in them.
@@ -465,7 +506,7 @@ class USXCursor(ETCursor):
         if a.el is None:
             return ""
         if not a.attrib.startswith(" "):        # text within an attribute
-            return a.textin(b, a.el, True)[0]
+            return a.textin(b, a.el, True)[0]  # type: ignore[return-value]  # attribute text is never None
         if grammar is None:
             from usfmtc.usfmparser import Grammar
             grammar = Grammar()
@@ -475,10 +516,10 @@ class USXCursor(ETCursor):
             while p is not None:
                 holders.add(id(p))
                 p = getattr(p, 'parent', None)
-        res = []
+        res: list[str] = []
         started = False
 
-        def skip(e):
+        def skip(e: ParentElement) -> bool:
             if id(e) in holders:
                 return False
             if e.tag == "note":
@@ -490,7 +531,7 @@ class USXCursor(ETCursor):
             return False
 
         top = a.el
-        while getattr(top, 'parent', None) is not None and top.parent is not root:
+        while top.parent is not None and top.parent is not root:
             top = top.parent
         for e, isin in iterusx(root, parindex=list(root).index(top), start=a.el, prune=skip):
             t = (e.text if isin else e.tail) or ""

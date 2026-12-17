@@ -1,10 +1,11 @@
 
 import re
 import xml.etree.ElementTree as et
-from usfmtc.reference import Ref
-from usfmtc.usfmparser import WS
+from typing import Any, Callable, Container, Iterator, Optional, TextIO
+from usfmtc.reference import Ref, RefRange
+from usfmtc.usfmparser import WS, Grammar
 
-def usvout(m):
+def usvout(m: re.Match[str]) -> str:
     u = ord(m.group(1))
     if u > 0xFFFF:
         return "\\U{:08X}".format(u)
@@ -13,10 +14,10 @@ def usvout(m):
 
 _reesc = re.compile(r'([\\|~]|//)')
 _reatt = re.compile(r'([\\|"])')
-def attribescaped(s, escapes):
+def attribescaped(s: str, escapes: str) -> str:
     return escaped(s, escapes, reg=_reatt, notilde=True)
 
-def escaped(s, escapes, reg=None, notilde=False):
+def escaped(s: str, escapes: str, reg: Optional[re.Pattern[str]] = None, notilde: bool = False) -> str:
     res = (reg or _reesc).sub(r'\\\1', s)
     if not notilde:
         res = res.replace("\u00A0", "~")
@@ -24,7 +25,7 @@ def escaped(s, escapes, reg=None, notilde=False):
         res = re.sub(r'([{}])'.format(escapes), usvout, res)
     return res
 
-def proc_start_ms(el, tag, pref, emit, ws, escapes, version):
+def proc_start_ms(el: Any, tag: str, pref: str, emit: Callable[..., None], ws: str, escapes: str, version: list[int]) -> None:
     if "style" not in el.attrib:
         return
     extra = ""
@@ -41,10 +42,11 @@ def proc_start_ms(el, tag, pref, emit, ws, escapes, version):
 
 excludes = ["style", "status", "caller", "number", "code", "version"]
 
-def append_attribs(el, emit, attribmap={}, tag=None, nows=False, escapes="", init=False, excludes=excludes):
+def append_attribs(el: Any, emit: Callable[..., None], attribmap: dict[str, str] = {}, tag: Optional[str | tuple[str, str]] = None,
+                   nows: bool = False, escapes: str = "", init: bool = False, excludes: list[str] = excludes) -> None:
     s = el.get('style', el.tag)
     if tag is not None and type(tag) != tuple:
-        tag = (tag, tag)
+        tag = (tag, tag)  # type: ignore[assignment]  # type() != tuple does not narrow tag to str
     at_start = tag is None and not nows
     if tag is None:
         l = list(el.attrib.items())
@@ -63,17 +65,17 @@ def append_attribs(el, emit, attribmap={}, tag=None, nows=False, escapes="", ini
         if len(attribs):
             emit("|"+" ".join(attribs)+final)
 
-def get(el, k):
+def get(el: Any, k: str) -> Any:
     return el.get(k, "")
 
 class Emitter:
-    def __init__(self, outf, escapes, notilde=False):
+    def __init__(self, outf: TextIO, escapes: str, notilde: bool = False) -> None:
         self.outf = outf
         self.escapes = escapes
         self.notilde = notilde
-        self.last = None        # the last character written
+        self.last: Optional[str] = None        # the last character written
 
-    def __call__(self, s, text=False):
+    def __call__(self, s: Optional[str], text: bool = False) -> None:
         if s is None:
             return
         s = re.sub(r"\s*\n\s*", "\n", s)
@@ -83,7 +85,7 @@ class Emitter:
         if len(s):
             self.last = s[-1]
 
-    def tag(self, e, sep=" ", prefix=""):
+    def tag(self, e: Any, sep: str = " ", prefix: str = "") -> None:
         s = e.get('style', '')
         if s is not None and len(s):
             if "colspan" in e.attrib:
@@ -97,7 +99,7 @@ class Emitter:
                     s = "{}-{}".format(s, end)
             self("\\{0}{1}".format(prefix+s, sep))
 
-def iterels(el, events):
+def iterels(el: Any, events: Container[str]) -> Iterator[tuple[str, Any]]:
     if 'start' in events:
         yield ('start', el)
     for c in el:
@@ -105,9 +107,9 @@ def iterels(el, events):
     if 'end' in events:
         yield ('end', el)
 
-def _isnextref(cref, ref, e):
+def _isnextref(cref: Ref, ref: Ref | RefRange, e: Any) -> bool:
     if ref.chapter == cref.chapter:
-        return ref.verse == cref.verse or ref.verse == cref.verse + 1
+        return ref.verse == cref.verse or ref.verse == cref.verse + 1  # type: ignore[operator]  # a None verse fails, as before
     else:       # a new chapter needs a \c first, which sets cref.chapter
         return False
 
@@ -116,10 +118,12 @@ def _startsvidms(el: et.Element) -> bool:
     return len(el) > 0 and el[0].tag == "ms" and el[0].get("style") == "vid" \
             and el[0].get("ref") == el.get("vid") and not (el.text or "").strip(WS)
 
-def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", forcevid=False, cref=None, book=None, **kw):
+def usx2usfm(outf: TextIO, root: Any, grammar: Optional[Grammar] = None, lastel: Any = None, version: Optional[list[int]] = None,
+             escapes: str = "", forcevid: bool = False, cref: Optional[Ref] = None, book: Optional[str] = None,
+             **kw: Any) -> tuple[Any, Optional[Ref]]:
     if grammar is None:
-        attribmap = {}
-        mcats = {}
+        attribmap: dict[str, str] = {}
+        mcats: dict[str, str] = {}
     else:
         attribmap = grammar.attribmap
         mcats = grammar.marker_categories

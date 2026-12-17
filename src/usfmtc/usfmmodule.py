@@ -1,10 +1,11 @@
 """ usfmmodule: flattens a Paratext module into plain USFM/USX """
 
 import argparse, sys, os, traceback
+from typing import Any, Dict, List, Optional
 from usfmtc.module import flattenModuleFile, errormessage
 
 
-def main(argv=None):
+def main(argv: Optional[List[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(description="Flatten a Paratext module into plain USFM/USX")
     parser.add_argument("infile", help="Input module file")
@@ -25,18 +26,20 @@ def main(argv=None):
     parser.add_argument("--debug", action="store_true", help="Show the traceback of an error")
     args = parser.parse_args(argv)
 
-    variables = {}
+    variables: Dict[str, Dict[str, str]] = {}
     for d in args.define:
+        if "=" not in d:
+            parser.error(f"-D {d} needs name=value")
         k, v = d.split("=", 1)
         name, _, lang = k.partition(":")
         variables.setdefault(name, {})[lang or "*"] = v
-    def report(msg, line):
+    def report(msg: str, line: Any) -> None:
         fname = args.infile
         if getattr(line, "file", None):     # in an included file
             fname, line = os.path.join(os.path.dirname(args.infile), line.file), int(line)
         print(f"{fname}:{line}: {msg}" if line is not None else f"{fname}: {msg}", file=sys.stderr)
 
-    errors = []
+    errors: List[Any] = []
     try:
         res = flattenModuleFile(args.infile, project=args.project, projects=args.root or [os.getcwd()],
                                 lang=args.lang, booknames=args.booknames, variables=variables,
