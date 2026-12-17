@@ -27,9 +27,10 @@ def fetchldml(lang: str) -> bytes:
     from urllib.request import urlopen
     from urllib.parse import quote
     with urlopen(ldmlserver.format(quote(lang)), timeout=30) as inf:
-        return inf.read()
+        data: bytes = inf.read()
+    return data
 
-_ldmls = {}     # file path -> parsed ElementTree
+_ldmls: dict[str, et.ElementTree] = {}     # file path -> parsed ElementTree
 
 def getFlatLdml(lang: str, ldmldir: Optional[str] = None, refresh: bool = False,
                 fetch: Optional[Callable[[str], bytes]] = None) -> et.ElementTree:

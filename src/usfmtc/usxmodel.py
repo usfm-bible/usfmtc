@@ -54,6 +54,50 @@ def _addvids(lastp, endp, base, v, endv, atend=False):
         res.append(endv)
     return res
 
+_vidblocks = ("para", "table", "row")
+
+def _startsverse(b: et.Element) -> bool:
+    """ Whether block b starts with a verse (the paragraph a \\v opens) """
+    return len(b) > 0 and b[0].tag == "verse" and b[0].get("eid") is None and isempty(b.text)
+
+_vidattribs = ("occ", "h")      # what a \\vid gives its blocks besides vid (its ref)
+
+def _setvid(b: et.Element, ref: str, extras: Dict[str, Optional[str]]) -> None:
+    b.set("vid", ref)
+    for k, v in extras.items():
+        if v is not None:
+            b.set(k, v)
+        else:
+            b.attrib.pop(k, None)       # it went with the vid this replaces
+
+def _addmsvids(root: et.Element) -> None:
+    """ Sets vid (and occ, h) on the blocks a \\vid milestone gives the verse context for: the one
+        it starts and those after it continuing its text, up to the next verse or chapter. Headings
+        and empty paragraphs between are included only if the text continues after them. """
+    ctx: Optional[Tuple[str, Dict[str, Optional[str]]]] = None     # (ref, extras) of the \vid in force
+    pending: List[et.Element] = []
+    for e in list(root.iter()):
+        if e.tag == "chapter" or e.tag == "verse" and e.get("eid") is None:
+            ctx = None
+            pending = []
+        elif e.tag in _vidblocks:
+            if ctx is None or _startsverse(e):
+                continue
+            if e.tag == "para" and partypes.get(e.get("style", ""), None) in ("Section", "NonVerse") \
+                    or (not len(e) and isempty(e.text)):
+                pending.append(e)
+                continue
+            for p in pending:
+                _setvid(p, *ctx)
+            pending = []
+            _setvid(e, *ctx)
+        elif e.tag == "ms" and e.get("style") == "vid" and e.get("ref"):
+            ctx = (e.get("ref", ""), {k: e.get(k) for k in _vidattribs})
+            pending = []
+            b = getattr(e, "parent", None)
+            if b is not None and b.tag in _vidblocks and len(b) and b[0] is e and isempty(b.text):
+                _setvid(b, *ctx)    # the \vid starts this block
+
 def addesids(root, force=False):
     lastv = None
     if root.get('version', None) is None:
@@ -105,6 +149,7 @@ def addesids(root, force=False):
         eid = lastv.get('sid', None)
         ev = lastv.makeelement('verse', {'eid': eid or ''})
         _addvids(lastv.getparent(), lastp, None, eid, ev, atend=True)
+    _addmsvids(root)
 
     lastc = None
     for c in root.findall('.//chapter'):

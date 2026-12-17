@@ -362,6 +362,25 @@ def test_vid():
     if 'vid' not in f:
         fail(f"vid lost in round tripping:\n{f}")
 
+def test_vid_sets_para_vid():
+    # addesids takes para/@vid (and @occ) from a \vid milestone, until the next verse
+    def vids(src):
+        doc = usfmtc.readFile(src, informat="usfm")
+        doc.addesids()
+        out = doc.outUsfm(None)
+        assert out.count("\\vid") == src.count("\\vid"), out     # written once, as given
+        return [(p.get("style"), p.get("vid"), p.get("occ")) for p in doc.getroot().iter("para")]
+    # after a verse: the \vid replaces the verse carried on from before
+    assert vids("\\id GEN\n\\c 1\n\\p\n\\v 1 In the beginning\n\\p\n\\vid|GEN 1:5\\* five\n"
+                "\\q more of five\n\\p\n\\v 6 six\n\\q more of six\n") \
+        == [("p", None, None), ("p", "GEN 1:5", None), ("q", "GEN 1:5", None), ("p", None, None),
+            ("q", "GEN 1:6", None)]
+    # no verse before it, with occ; a heading between gets it only as the text continues
+    assert vids("\\id GEN\n\\c 1\n\\p\n\\vid|ref=\"GEN 1:5\" occ=\"2\"\\* five\n\\s Heading\n"
+                "\\p more of five\n\\s Heading two\n\\p\n\\v 6 six\n") \
+        == [("p", "GEN 1:5", "2"), ("s", "GEN 1:5", "2"), ("p", "GEN 1:5", "2"), ("s", None, None),
+            ("p", None, None)]
+
 def test_title_attrib():
     """ A title attribute, as \\zlistentry has, survives writing USFM """
     doc = usfmtc.readFile('\\id GEN\n\\p Text\\zlistentry|type="Refs" title="Genesis 1:1" extra="Day"\\*\n',
@@ -569,3 +588,31 @@ def test_bar_in_para_text():
     """ A | in paragraph text isn't blamed on a missing paragraph end marker """
     doc = usfmtc.readFile('\\id GEN t\n\\c 1\n\\m old | new\n', informat="usfm")
     assert not any("\\m*" in e[0] for e in doc.errors), doc.errors
+
+def test_tag_keeps_lexer_extras():
+    # a Tag can be given extra values, for a tagger to use; __init__ must take them too
+    from usfmtc.usfmparser import Tag
+    t = Tag("+w*", 1, 2, xp="a")
+    assert (str(t), t.basestr(), t.kw, t.pos.l, t.pos.c) == ("+w*", "w", {"xp": "a"}, 1, 2)
+
+def test_stylesheet_adds_attributes():
+    # \Attributes on a marker the grammar already has adds to its attributes
+    import io
+    g = Grammar()
+    g.readmrkrs(io.StringIO("\\Marker w\n\\Attributes lemma? zstrength?\n"))
+    assert "zstrength?" in g.attributes["w"] and "lemma?" in g.attributes["w"]
+
+def test_backslash_at_end():
+    # a \ not starting a marker, at the very end, mustn't crash or repeat an earlier escape
+    for src, para in (("\\id GEN\n\\p hello \\", "hello "), ("\\id GEN\n\\p hello\\ ", "hello "),
+                      ("\\id GEN\n\\p a\\ b\\", "a b")):
+        doc = usfmtc.readFile(src, informat="usfm")
+        assert doc.getroot().find("para").text == para, src
+
+def test_parser_default_factory():
+    # without a factory the parser makes ParentElements, so errors can give positions
+    from usfmtc.usfmparser import USFMParser
+    p = USFMParser("\\id GEN\n\\c 1\n\\p\n\\v x text")
+    root = p.parse()
+    assert root.find("book").parent is root
+    assert [e[0] for e in p.errors] == ["Bad verse or chapter number: 'x'"]

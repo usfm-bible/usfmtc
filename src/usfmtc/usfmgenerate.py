@@ -1,5 +1,6 @@
 
 import re
+import xml.etree.ElementTree as et
 from usfmtc.reference import Ref
 from usfmtc.usfmparser import WS
 
@@ -110,6 +111,11 @@ def _isnextref(cref, ref, e):
     else:       # a new chapter needs a \c first, which sets cref.chapter
         return False
 
+def _startsvidms(el: et.Element) -> bool:
+    """ Whether el starts with a \\vid milestone giving its vid: that writes the \\vid itself """
+    return len(el) > 0 and el[0].tag == "ms" and el[0].get("style") == "vid" \
+            and el[0].get("ref") == el.get("vid") and not (el.text or "").strip(WS)
+
 def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", forcevid=False, cref=None, book=None, **kw):
     if grammar is None:
         attribmap = {}
@@ -179,7 +185,7 @@ def usx2usfm(outf, root, grammar=None, lastel=None, version=None, escapes="", fo
             elif el.tag in ("row", "para"):
                 if emit.last not in (None, "\n"):     # e.g. after a milestone between paragraphs
                     emit("\n")
-                if 'vid' in el.attrib:
+                if 'vid' in el.attrib and not _startsvidms(el):
                     r = Ref(el.get("vid", ""))
                     occ = el.get("occ", None)       # a verse given again, e.g. in a flattened module
                     h = el.get("h", None)          # the book's running header, e.g. in a flattened module

@@ -2,10 +2,20 @@
 import os
 import logging
 import traceback
+import xml.etree.ElementTree as et
+from typing import IO, Any, overload
 
 logger = logging.getLogger(__name__)
 
-def readsrc(src, errors="replace"):
+@overload
+def readsrc(src: str | IO[str], errors: str = ...) -> str: ...
+@overload
+def readsrc(src: IO[bytes], errors: str = ...) -> bytes: ...
+@overload
+def readsrc(src: et.ElementTree, errors: str = ...) -> et.ElementTree: ...
+def readsrc(src: Any, errors: str = "replace") -> Any:
+    """ The text of src: a file object, a file path, or the text itself. A parsed xml
+        document is returned as it is. Raises FileNotFoundError if src is none of these. """
     if hasattr(src, "read"):
         return src.read()
     elif not isinstance(src, str):      # we're a parsed xml doc
@@ -19,9 +29,10 @@ def readsrc(src, errors="replace"):
     else:
         raise FileNotFoundError
 
-def getSrcName(src):
+def getSrcName(src: object) -> str:
+    """ The file name src was read from, if any """
     if hasattr(src, "name"):
-        return src.name
+        return str(src.name)
     elif not isinstance(src, str):
         return ""
     elif os.path.isfile(src):
@@ -29,5 +40,5 @@ def getSrcName(src):
     else:
         return ""
 
-def get_trace():
+def get_trace() -> list[str]:
     return traceback.format_stack()
