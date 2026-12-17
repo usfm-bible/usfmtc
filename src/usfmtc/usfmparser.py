@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from usfmtc.xmlutils import ParentElement   # xmlutils imports this module
 
 WS = "\t\n\r "   # \v\f\u001C\u001D\u001E\u001F "  full python ASCII WS
+spacesre = regex.compile(r"\s+")
 
 class Pos:
     def __init__(self, l: int, c: int, **kw: Any) -> None:
@@ -145,11 +146,6 @@ class Attribs(UserDict[str, str]):
 
 Token = Tag | String | Attribs | AttribText | OptBreak     # what the Lexer gives
 
-def _addtext(res: Token, s: str) -> Token:
-    """ res with text s added: the lexer only adds text to Strings """
-    assert isinstance(res, String)
-    return res + s
-
 class Lexer:
     txt: str
     cindex: int
@@ -202,19 +198,18 @@ class Lexer:
         if len(self.nexts):
             return self.nexts.pop(0)
         curri = self.cindex
-        res: Token = String("", l=self.lindex, c=curri-self.lpos)
-        lastres: Token | None = None
+        text: list[str] = []        # the text before any other token, in pieces
+        textl, textc = self.lindex, curri - self.lpos
+        res: Token | None = None
         while (m := self.tokenre.match(self.txt, pos=curri)):
             curri = m.end()
             if m.group(1):
-                res = _addtext(res, m.group(1))
+                text.append(m.group(1))
                 continue
-            else:
-                lastres = res
             n = m.group(2)
 
             if n in ("\r\n", "\n"):
-                res = _addtext(res, n)
+                text.append(n)
                 self.lengths.append(m.end(2) - self.lpos)
                 self.lindex += 1
                 self.lpos = m.end(2)
@@ -223,11 +218,11 @@ class Lexer:
                 if self.parser.version >= [3, 2]:
                     u = self.escre.match(self.txt, pos=m.end())
                     if u:
-                        res = _addtext(res, _escapedchar(u.group(1) or u.group(2)))
+                        text.append(_escapedchar(u.group(1) or u.group(2)))
                         curri = u.end()
                         continue
-                t = self.tagre.match(self.txt[m.end():])
-                if not t or not t.end():
+                t = self.tagre.match(self.txt, pos=m.end())
+                if not t or t.end() == m.end():
                     # an escaped character, or nothing at the end of the text
                     s = self.txt[m.end():m.end()+1]
                     if s == "\r" and self.txt[m.end()+1:m.end()+2] == "\n":
@@ -237,12 +232,12 @@ class Lexer:
                         self.lindex += 1
                         self.lpos += self.lengths[-1]
                     else:
-                        res = _addtext(res, s)
+                        text.append(s)
                     curri += len(s)
                     continue
                 else:
                     res = self.tagger(t.group(0), l=self.lindex, c=curri-self.lpos)
-                    curri += t.end()
+                    curri = t.end()
                     break
             elif n == '|':
                 a, curri = self.readAttrib(curri)
@@ -254,37 +249,38 @@ class Lexer:
             elif n == '//':
                 res = OptBreak(l=self.lindex, c=curri-self.lpos)
                 break
-        else:
-            lastres = None
         if self.cindex >= curri:
             raise StopIteration
-        if lastres:
-            self.nexts.append(res)
-            res = lastres
         self.cindex = curri
+        string = String("".join(text), l=textl, c=textc)
+        if res is None:             # the text ran to the end
+            return string
+        if len(string):             # the text first, then the token after it
+            self.nexts.append(res)
+            return string
         return res
 
     def readAttrib(self, curri: int) -> tuple[Attribs | AttribText, int]:
         """ Reads the attributes after a | at curri. Returns them and the index after them """
         attribs = Attribs(l=self.lindex, c=curri-self.lpos)
-        while (m := self.attribsre.match(self.txt[curri:])):
+        while (m := self.attribsre.match(self.txt, pos=curri)):
             if "\r" in m.group(2) or "\n" in m.group(2):
                 self.parser.error(SyntaxError, f"Newlines not allowed in attributes: '{m.group(0)}'", self.currpos())
             attribs[m.group(1)] = self.usvre.sub(lambda x:chr(int(x.group(1) or x.group(2), 16)), m.group(2))    # tests say not to strip()
-            if m.end() == 0:
+            if m.end() == curri:
                 break
-            curri += m.end()
+            curri = m.end()
         res: Attribs | AttribText = attribs
         if not len(attribs):
-            m = self.textrunre.match(self.txt[curri:])
+            m = self.textrunre.match(self.txt, pos=curri)
             if m:
-                curri += m.end()
+                curri = m.end()
                 res = AttribText(m.group(0), l=self.lindex, c=curri-self.lpos)  # tests say not to strip()
         frontattrib = False
-        if self.parser.version >= [3, 2] and (m := self.endattribs.match(self.txt[curri:])):
-            curri += m.end()
+        if self.parser.version >= [3, 2] and (m := self.endattribs.match(self.txt, pos=curri)):
+            curri = m.end()
             frontattrib = True
-        if not frontattrib and not self.afterattribs.match(self.txt[curri:]):
+        if not frontattrib and not self.afterattribs.match(self.txt, pos=curri):
             n = self.parser.stack[-1] if len(self.parser.stack) else None
             e = getattr(n, "element", None)
             st = e.get("style") if e is not None and e.tag in ("char", "note", "figure", "ms") else None
@@ -632,7 +628,7 @@ class NumberNode(Node):
 
     def appendText(self, t: String) -> None:
         if not self.hasarg:
-            b = regex.split(r"\s+", str(t).lstrip(WS), 1)
+            b = spacesre.split(str(t).lstrip(WS), maxsplit=1)
             v = b[0].strip(WS)
             if not len(v) or v[0] not in "0123456789":
                 epos = self.element.pos.copy() if self.element.pos is not None else None
@@ -671,7 +667,7 @@ class NoteNode(Node):
 
     def appendText(self, t: String) -> None:
         if not self.hascaller:
-            b = regex.split(r"\s+", str(t).lstrip(WS), 1)
+            b = spacesre.split(str(t).lstrip(WS), maxsplit=1)
             self.element.set('caller', b[0].strip(WS))
             self.hascaller = True
             if len(b) > 1 and len(b[1]):
@@ -801,10 +797,14 @@ class USFMParser:
         self.stack.append(self.rootnode)
 
         self.floatattribs = None
+        parsedtags: dict[str, str] = {}     # parsetag results: a book uses few markers many times
         for t in self.lexer:
             if isinstance(t, Tag):
-                tag = self.grammar.parsetag(t.basestr())
-                if t.basestr() == "":
+                name = t.basestr()
+                if name not in parsedtags:
+                    parsedtags[name] = self.grammar.parsetag(name)
+                tag = parsedtags[name]
+                if name == "":
                     cattype = "milestone"
                 else:
                     cattype = self.grammar.marker_categories.get(tag, 'internal')
