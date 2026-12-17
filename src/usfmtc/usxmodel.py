@@ -398,6 +398,9 @@ unescapes = {
     "&apos;": "'"
 }
 
+_respaces = re.compile("[\n\t\r ]+")
+_renewlines = re.compile(r"[ \n]*\n[ ]*")
+
 def strnormal(s: Optional[str], t: Optional[str], mode: int = 0) -> str:
     ''' strips whitespace according to element type and mode:
         mode & 1 strips lhs
@@ -405,12 +408,13 @@ def strnormal(s: Optional[str], t: Optional[str], mode: int = 0) -> str:
     '''
     if s is None:
         return ""
-    res = re.sub("[\n\t\r ]+", " ", s) if t in ('para', 'char') else s
+    res = _respaces.sub(" ", s) if t in ('para', 'char') else s
     if mode & 1 == 1:
         res = res.lstrip(WS)
     if mode & 2 == 2:
         res = res.rstrip(WS)
-    res = re.sub(r"[ \n]*\n[ ]*", "\n", res)
+    if "\n" in res:
+        res = _renewlines.sub("\n", res)
     for k, v in unescapes.items():
         if k in res:
             res = res.replace(k, v)
@@ -662,7 +666,9 @@ def iterusx(root: ParentElement, parindex: Optional[int] = 0, start: Union[Paren
         entered, but what follows it (isin False) is still yielded.
         filt is a list of functions that all must pass for the value to be yielded.
         until may be a function that tests a node for it being the last node. """
-    def makefn(b: Union[ParentElement, _ElTest, None]) -> _ElTest:
+    # the annotations of these nested functions are quoted: iterusx is called often,
+    # and an unquoted one is evaluated on every call
+    def makefn(b: "Union[ParentElement, _ElTest, None]") -> _ElTest:
         if b is None:
             return lambda e: False
         elif callable(b):
@@ -691,8 +697,8 @@ def iterusx(root: ParentElement, parindex: Optional[int] = 0, start: Union[Paren
         s = grammar.parsetag(s)
         return grammar.marker_categories.get(s, "")
 
-    def runiter(root: ParentElement, parindex: Optional[int] = None,
-                started: bool = True) -> Generator[Tuple[ParentElement, bool], None, Tuple[bool, bool]]:
+    def runiter(root: ParentElement, parindex: "Optional[int]" = None,
+                started: bool = True) -> "Generator[Tuple[ParentElement, bool], None, Tuple[bool, bool]]":
         juststarted = False
         if parindex is None:
             if not started and startfn(root):
@@ -743,12 +749,14 @@ def _sectionref(el: ParentElement, cref: Ref, grammar: Grammar) -> Ref:
         return cref
     return cref
 
+_wordspacere = re.compile("([\u0020\n\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]+)")     # the spaces between words
+
 def _wlen(t: str, w: Optional[int], c: Optional[int], atfirst: bool = False) -> Tuple[int, int]:
     w = w or 0
     c = c or 0
     win = w
     cin = c
-    b = re.split("([\u0020\n\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]+)", t)
+    b = _wordspacere.split(t)
     bin = b[:]
     if not len(b[0]):
         if w > 0 and c > 0:

@@ -203,6 +203,9 @@ def _findcvel(ref: Ref, usx: 'USX', atend: bool = False, parindex: int = 0) -> t
                     raise MissingRefError("Reference verse {} out of range".format(ref))
                 el = n
                 break
+            if next(n.iter("verse"), None) is None:     # quick: no verse to find here
+                parindex += 1
+                continue
             el = _findel(n, "verse", {"number": lambda n:testverse(str(v), n, after=testafter)}, limits=("chapter",))
             if el is not None:
                 break
@@ -414,7 +417,6 @@ class USXCursor(ETCursor):
                 raise ValueError(f"{a} is not in {root}")
         else:
             p = a.el
-        #i = list(root).index(p)
         allnew: dict[str, Any] = {}
         res = factory(root.tag, attrib=root.attrib)
         currp = res
@@ -439,6 +441,8 @@ class USXCursor(ETCursor):
             curr = root
             currp = res
 
+        # nothing before p, the top level element holding a, is copied: start there
+        start = max(start, root.index(p))
         for eloc, isin in iterusx(root, parindex=start, start=a.el, until=b.el, untilafter=bool(b.attrib)):
             if isin and eloc == b.el:
                 break

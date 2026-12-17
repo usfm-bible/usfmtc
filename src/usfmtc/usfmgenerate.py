@@ -68,6 +68,8 @@ def append_attribs(el: Any, emit: Callable[..., None], attribmap: dict[str, str]
 def get(el: Any, k: str) -> Any:
     return el.get(k, "")
 
+_renewline = re.compile(r"\s*\n\s*")     # a newline and the space around it
+
 class Emitter:
     def __init__(self, outf: TextIO, escapes: str, notilde: bool = False) -> None:
         self.outf = outf
@@ -78,7 +80,8 @@ class Emitter:
     def __call__(self, s: Optional[str], text: bool = False) -> None:
         if s is None:
             return
-        s = re.sub(r"\s*\n\s*", "\n", s)
+        if "\n" in s:
+            s = _renewline.sub("\n", s)
         if text:
             s = escaped(s, self.escapes, notilde=self.notilde)
         self.outf.write(s)
@@ -171,7 +174,9 @@ def usx2usfm(outf: TextIO, root: Any, grammar: Optional[Grammar] = None, lastel:
             elif el.tag == "verse":
                 proc_start_ms(el, "verse", "v", emit, " ", escapes, version)
                 v = el.get("number", "0")
-                if cref is not None:
+                if cref is not None and cref.book is not None and v.isascii() and v.isdigit():
+                    cref = Ref(book=cref.book, chapter=cref.chapter or 0, verse=int(v))     # quick: \v N needs no parsing
+                elif cref is not None:
                     try:
                         cref = Ref(f"{cref.book or ''} {cref.chapter or 0}:{v}")
                     except (SyntaxError, ValueError):    # e.g. a backwards bridge \v 3-2

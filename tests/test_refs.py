@@ -829,3 +829,15 @@ def test_digit_books_after_separator(s):
 def test_bad_book_codes(bk):
     with pytest.raises(SyntaxError):
         Ref(f"{bk} 1:1")
+
+@pytest.mark.parametrize("s, res", [("  GEN 1:1; EXO 2", "GEN 1:1; EXO 2"), (" GEN 1:1-3", "GEN 1:1-3"),
+                                    ("\tGEN 1:1;  2:3", "GEN 1:1; 2:3")])
+def test_leading_space(s, res):
+    assert str(RefList(s)) == res
+
+def test_copy():
+    r = Ref("GEN 1:1!p[2]")
+    c = r.copy()
+    assert c.identical(r) and c is not r and type(c) is type(r)
+    assert c.mrkrs is not r.mrkrs and c.mrkrs == r.mrkrs
+    assert str(r.copy(verse=3)) == "GEN 1:3!p[2]"

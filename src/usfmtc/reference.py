@@ -188,7 +188,7 @@ _regexes = {
     "book": r"""(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
                     (?P<book>{bookid})
                     (?:\s+{chap})""",
-    "booklax": r"""^(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
+    "booklax": r"""(?P<transid>(?:(?:[a-z][a-z0-9_-]*)?(?:[+][a-z0-9_-]+)*|[+]){booksep})?
                     (?P<book>(?!end){bookid})
                     (?:\s+{chap})?""",
     "afterbook": r"(?:\s+{chap})",       # after a book name matched by the environment
@@ -442,19 +442,20 @@ class Ref:
         if s is None or not len(s):
             return 
         p: dict[str, Any] = {}
-        s = s.strip()
+        while start < len(s) and s[start].isspace():
+            start += 1
         bookre = self._rebook if strict else self._rebooklax
         # an environment can match local book names, which may hold spaces
         envbook = self.env.matchbook(s, start) if self.env is not None else None
-        if envbook is not None and (m := (self._reafterbook if strict else self._reafterbooklax).match(s[envbook[1]:])):
+        if envbook is not None and (m := (self._reafterbook if strict else self._reafterbooklax).match(s, envbook[1])):
             p['product'] = None
             p['book'] = envbook[0]
             start = envbook[1]      # the rest is matched from the end of the name
-        elif m := bookre.match(s[start:]):
+        elif m := bookre.match(s, start):
             # without the final booksep. A +: is no product, rather than the context's
             p['product'] = m.group('transid')[:-1].lstrip('+') if m.group('transid') else None
             p['book'] = self.parsebook(m.group('book'), strict=strict)
-        elif not (m:= self._recontext.match(s[start:])):
+        elif not (m:= self._recontext.match(s, start)):
             raise SyntaxError("Cannot parse reference '{}' ({})".format(s[start:], s))
         gs = m.groupdict()
         p['chapter'] = intend(gs.get('chap', None))
@@ -476,7 +477,7 @@ class Ref:
             if rep is not None:
                 p[rep] = p['chapter']
                 p['chapter'] = None 
-        self.strend = m.end(0) + start
+        self.strend = m.end(0)
         if p.get('mrkrs', None) == []:
             p['mrkrs'] = None
         if single and p.get('book', None) in oneChbooks and p['verse'] is None:
@@ -509,8 +510,10 @@ class Ref:
         """ Tests to see if two references are identical """
         if not isinstance(o, Ref):
             return False
-        res = all(getattr(self, a) == getattr(o, a) for a in self._parmlist)
-        return res
+        for a in self._parmlist:
+            if getattr(self, a) != getattr(o, a):
+                return False
+        return True
 
     def __contains__(self, o: 'Ref | RefRange | None') -> bool:
         """ self is a point and is inside or equal to o """
@@ -670,6 +673,18 @@ class Ref:
     def copy(self, cls: Optional[type['Ref']] = None, **kws: Any) -> 'Ref':
         if cls is None:
             cls = self.__class__
+        if not kws:
+            # the common case, done directly: what __init__ would give for these values
+            res: Ref = cls.__new__(cls)
+            res.strict = False
+            res.env = None
+            for a in self._parmlist:
+                setattr(res, a, getattr(self, a))
+            if res.mrkrs is not None:
+                res.mrkrs = [m.copy() for m in res.mrkrs]
+            res.strend = 0
+            res.versification = self.versification
+            return res
         kw = {k: getattr(self, k) for k in self._parmlist}
         if kw.get('mrkrs', None) is not None:
             kw['mrkrs'] = [m.copy() for m in kw['mrkrs']]
@@ -1000,6 +1015,8 @@ class RefRangeIter:
         return res
 
 
+_rerangesep = re.compile("\\s*[\u200F\u200E]?-[\u200F\u200E]?\\s*")    # the - in a range
+
 class RefList(UserList[Union[Ref, "RefRange"]]):
     def __init__(self, content: Optional[str | Sequence[Ref | RefRange] | Ref | RefRange] = None,
                 context: Optional[Ref]=None, start: int=0, sep: Optional[str]=None, 
@@ -1026,7 +1043,7 @@ class RefList(UserList[Union[Ref, "RefRange"]]):
             if s[start] in sep:
                 start += 1
                 continue
-            if (m := re.match("\\s*[\u200F\u200E]?-[\u200F\u200E]?\\s*", s[start:])):
+            if (m := _rerangesep.match(s, start)):
                 rangesep = m.group(0).strip()
                 if not len(res) or issubclass(res[-1].__class__, RefRange): # or res[-1].chapter is None:
                     raise SyntaxError(f"Bad - in {s} ({s[start:]})")
@@ -1072,6 +1089,9 @@ class RefList(UserList[Union[Ref, "RefRange"]]):
         raise AttributeError(f"Bad attribute {a} or missing references")
 
     def simplify(self, sort: bool = True, bookranges: bool = False) -> 'Self':
+        if len(self) == 1 and isinstance(self[0], Ref) and self[0].book is not None \
+                and any(getattr(self[0], a) is not None for a in Ref._parmlist[3:]):
+            return self     # a lone reference to a point below the chapter is already simple
         res: List[Ref | RefRange] = []
         lastref: Ref | RefRange = Ref()
         temp: List[Ref | RefRange] = []
